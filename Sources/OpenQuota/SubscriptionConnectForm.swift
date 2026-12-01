@@ -139,6 +139,7 @@ struct AntigravitySetupForm: View {
     @State private var label = ""
     @State private var folder = "~/.gemini/antigravity-cli"
     @State private var status = AntigravityCLIStatus.check(configurationDirectory: "~/.gemini/antigravity-cli")
+    @State private var cliUsageCheck = true
     @State private var errorText: String?
 
     var body: some View {
@@ -161,14 +162,17 @@ struct AntigravitySetupForm: View {
                         }
                     }
                     statusRow
+                    Toggle(
+                        L("Check automatically every hour with agy CLI", "Sjekk automatisk hver time med agy CLI"),
+                        isOn: $cliUsageCheck)
                     Text(L(
-                        "Installs OpenQuota’s local helper in Antigravity CLI’s documented statusLine setting (settings.json). Readings update passively while you use agy — showing your Google AI plan tier and quota buckets. OpenQuota reads no tokens and makes no network requests. Your existing status line keeps working.",
-                        "Installerer OpenQuotas lokale hjelpeprogram i den dokumenterte statusLine-innstillingen til Antigravity CLI (settings.json). Målingene oppdateres passivt mens du bruker agy – og viser Google AI-plan og kvoter. OpenQuota leser ingen nøkler og gjør ingen nettverkskall. Den eksisterende statuslinjen fortsetter å virke."))
+                        "Installs OpenQuota’s local helper in Antigravity CLI’s documented statusLine setting (settings.json). When automatic checking is enabled, OpenQuota also pings your local agy CLI silently in the background once an hour and on Refresh — no Terminal window opens and no prompt or tokens are sent. OpenQuota reads no Google OAuth tokens.",
+                        "Installerer OpenQuotas lokale hjelpeprogram i den dokumenterte statusLine-innstillingen til Antigravity CLI (settings.json). Når automatisk sjekk er på, pinger OpenQuota også din lokale agy CLI stille i bakgrunnen én gang i timen og ved Oppdater – ingen Terminal-vinduer åpnes, og ingen prompt eller tokens sendes. OpenQuota leser ingen Google OAuth-nøkler."))
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(L(
-                        "If you haven’t signed in to Antigravity CLI yet, run agy in Terminal to sign in with your Google account. ACP clients (agy acp) share the same Google account quota, but do not run statusLine — open agy or run /usage inside agy to update.",
-                        "Hvis du ikke har logget inn i Antigravity CLI ennå, kjør agy i Terminal for å logge inn med Google-kontoen din. ACP-klienter (agy acp) deler samme Google-kontokvote, men kjører ikke statusLine – åpne agy eller kjør /usage i agy for å oppdatere."))
+                        "If you haven’t signed in to Antigravity CLI yet, run agy in Terminal once to sign in with your Google account.",
+                        "Hvis du ikke har logget inn i Antigravity CLI ennå, kjør agy i Terminal én gang for å logge inn med Google-kontoen din."))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let errorText {
@@ -236,7 +240,8 @@ struct AntigravitySetupForm: View {
                 label: SubscriptionConnectForm.resolvedLabel(label, fallback: "Antigravity"),
                 configurationDirectory: trimmedFolder,
                 helper: helper,
-                createDirectoryIfMissing: true)
+                createDirectoryIfMissing: true,
+                cliUsageCheck: cliUsageCheck)
             onConnected()
         } catch {
             errorText = Self.message(for: error)

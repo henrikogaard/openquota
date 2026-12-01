@@ -19,7 +19,7 @@ public struct SubscriptionConnection: Codable, Sendable, Identifiable, Equatable
     public let kind: SubscriptionConnectionKind
     public var label: String
     public let directory: String
-    /// Claude only: also check usage by running the Claude CLI (opt-in).
+    /// Status-line providers (Claude / Antigravity): also check usage periodically via the local CLI (opt-in).
     public var cliUsageCheck: Bool?
 
     public init(
@@ -193,7 +193,9 @@ public struct SubscriptionConnectionStore: Sendable {
 
     public func setCLIUsageCheck(_ enabled: Bool, for id: UUID) throws {
         var values = try connections()
-        guard let index = values.firstIndex(where: { $0.id == id && $0.kind == .claudeStatusLine }) else {
+        guard let index = values.firstIndex(where: {
+            $0.id == id && ($0.kind == .claudeStatusLine || $0.kind == .antigravityStatusLine)
+        }) else {
             throw SubscriptionConnectionStoreError.connectionNotFound
         }
         values[index].cliUsageCheck = enabled ? true : nil
@@ -223,7 +225,7 @@ public struct SubscriptionConnectionStore: Sendable {
         try appOwnedDirectory(for: id).appendingPathComponent(source?.fileName ?? "reading.json")
     }
 
-    /// Where the opt-in Claude CLI check keeps its latest reading.
+    /// Where an opt-in CLI usage check keeps its latest reading.
     public func cliReadingURL(for id: UUID) throws -> URL {
         try appOwnedDirectory(for: id).appendingPathComponent("cli-reading.json")
     }

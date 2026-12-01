@@ -17,15 +17,24 @@ public struct AntigravityStatusLineProvider: UsageProvider {
     public let displayName = "Antigravity"
     public let dashboardURL = URL(string: "https://one.google.com/ai/credits")
 
+    /// Runs the silent background CLI check for a config folder.
+    public typealias CLICheck = @Sendable (_ configDirectory: String) async throws -> AntigravityUsageReading
+
     private let connections: [SubscriptionConnection]
     private let store: SubscriptionConnectionStore
+    private let refreshRequests: AntigravityCLIRefreshRequests
+    private let cliCheck: CLICheck
 
     public init(
         connections: [SubscriptionConnection],
-        store: SubscriptionConnectionStore
+        store: SubscriptionConnectionStore,
+        refreshRequests: AntigravityCLIRefreshRequests = AntigravityCLIRefreshRequests(),
+        cliCheck: @escaping CLICheck = { try await AntigravityCLIUsageCheck.run(configDirectory: $0) }
     ) {
         self.connections = connections.filter { $0.kind == .antigravityStatusLine }
         self.store = store
+        self.refreshRequests = refreshRequests
+        self.cliCheck = cliCheck
     }
 
     public func accounts() async throws -> [AccountDescriptor] {
@@ -43,9 +52,42 @@ public struct AntigravityStatusLineProvider: UsageProvider {
         guard let connection = connections.first(where: { $0.accountID == account.account.id }) else {
             throw ProviderError.notLoggedIn
         }
+        if connection.cliUsageCheck == true {
+            return try await refreshWithCLICheck(connection, account: account.account)
+        }
         let reading = try readReading(at: store.readingURL(for: connection.id))
+        return try snapshot(reading, account: account.account)
+    }
+
+    /// Uses whichever reading is newer, the passive status line's or the last
+    /// background CLI check's, and runs a silent check when that is an hour
+    /// old, or a minute old after the user pressed Refresh.
+    private func refreshWithCLICheck(
+        _ connection: SubscriptionConnection, account: AccountIdentity, now: Date = Date()
+    ) async throws -> UsageSnapshot {
+        let checkURL = try store.cliReadingURL(for: connection.id)
+        let latest = [
+            try? readReading(at: store.readingURL(for: connection.id)),
+            try? readReading(at: checkURL),
+        ].compactMap { $0 }.max { $0.recordedAt < $1.recordedAt }
+        let age = latest.map { now.timeIntervalSince($0.recordedAt) } ?? .infinity
+        let refreshPressed = refreshRequests.latest.map { pressed in
+            latest.map { pressed > $0.recordedAt } ?? true
+        } ?? false
+        if let latest, age < AntigravityCLIUsageCheck.minimumInterval,
+           !(refreshPressed && age >= AntigravityCLIUsageCheck.manualFloor) {
+            return try snapshot(latest, account: account, staleAfter: AntigravityCLIUsageCheck.staleAfter)
+        }
+        let fresh = try await cliCheck(connection.directory)
+        try SubscriptionConnectionStore.writePrivate(JSONEncoder.openQuota.encode(fresh), to: checkURL)
+        return try snapshot(fresh, account: account, staleAfter: AntigravityCLIUsageCheck.staleAfter)
+    }
+
+    private func snapshot(
+        _ reading: AntigravityUsageReading, account: AccountIdentity, staleAfter: TimeInterval = 600
+    ) throws -> UsageSnapshot {
         do {
-            return try reading.snapshot(account: account.account)
+            return try reading.snapshot(account: account, staleAfter: staleAfter)
         } catch {
             throw ProviderError.badResponse(Localized.text(
                 "Invalid Antigravity usage reading",

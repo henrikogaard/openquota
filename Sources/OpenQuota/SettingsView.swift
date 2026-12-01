@@ -577,21 +577,32 @@ struct AccountDetail: View {
                 case .antigravityStatusLine:
                     Section("Antigravity") {
                         Text(L(
-                            "OpenQuota reads the installed status line automatically within seconds whenever you open Antigravity CLI (agy) in Terminal, showing your shared Google AI quota (covering agy, ACP clients, and the Antigravity app).",
-                            "OpenQuota leser den installerte statuslinjen automatisk i løpet av sekunder når du åpner Antigravity CLI (agy) i Terminal, og viser den delte Google AI-kvoten (som gjelder agy, ACP-klienter og Antigravity-appen)."))
+                            "OpenQuota reads Antigravity’s documented status line automatically whenever you use agy, showing your shared Google AI quota (covering agy, ACP clients, and the Antigravity app).",
+                            "OpenQuota leser den dokumenterte statuslinjen til Antigravity automatisk når du bruker agy, og viser den delte Google AI-kvoten (som gjelder agy, ACP-klienter og Antigravity-appen)."))
                             .foregroundStyle(.secondary)
+                        Toggle(L("Check automatically every hour with agy CLI", "Sjekk automatisk hver time med agy CLI"), isOn: Binding(
+                            get: { connection.cliUsageCheck == true },
+                            set: { enabled in
+                                do {
+                                    try model.setAntigravityCLIUsageCheck(enabled, for: connection)
+                                    errorText = nil
+                                } catch {
+                                    errorText = error.localizedDescription
+                                }
+                            }))
+                            .disabled(model.isDemo)
                         Text(L(
-                            "ACP sessions (agy acp) do not emit status-line updates, and OpenQuota intentionally never invokes agy -p or reads Google OAuth tokens to stay within Google’s consumer terms.",
-                            "ACP-økter (agy acp) sender ikke statuslinjeoppdateringer, og OpenQuota kjører bevisst aldri agy -p eller leser Google OAuth-nøkler for å holde seg innenfor Googles vilkår."))
+                            "Runs your local agy CLI silently in the background once an hour and when you press Refresh — no Terminal window opens and no prompt or model tokens are sent. OpenQuota reads no Google OAuth tokens.",
+                            "Kjører din lokale agy CLI stille i bakgrunnen én gang i timen og når du trykker Oppdater – ingen Terminal-vinduer åpnes, og ingen prompt eller modelltokens sendes. OpenQuota leser ingen Google OAuth-nøkler."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
+                            Button(L("Refresh", "Oppdater")) { model.refreshNow() }
+                                .disabled(model.refreshing || model.isDemo)
                             Button(L("Open agy in Terminal", "Åpne agy i Terminal")) {
                                 model.openAntigravityTerminal(for: connection)
                             }
                             .disabled(model.isDemo)
-                            Button(L("Refresh", "Oppdater")) { model.refreshNow() }
-                                .disabled(model.refreshing || model.isDemo)
                         }
                     }
                 }
