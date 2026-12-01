@@ -206,7 +206,8 @@ struct ProviderSection: View {
                         .help(subtitle)
                 }
                 Spacer(minLength: 4)
-                if providerID == "antigravity", !model.isDemo {
+                if providerID == "antigravity", !model.isDemo,
+                   model.subscriptionConnections.contains(where: { $0.kind == .antigravityStatusLine && $0.cliUsageCheck != true }) {
                     Button {
                         model.openAntigravityTerminal()
                     } label: {
@@ -246,7 +247,9 @@ struct ProviderSection: View {
                     credentialSourceName: snapshot.credentialSource.map {
                         model.credentialSourceName($0)
                     },
-                    onOpenAntigravityTerminal: snapshot.providerID == "antigravity" && !model.isDemo
+                    onOpenAntigravityTerminal: snapshot.providerID == "antigravity"
+                        && !model.isDemo
+                        && antigravityConnection?.cliUsageCheck != true
                         ? { model.openAntigravityTerminal(for: antigravityConnection) }
                         : nil)
             }

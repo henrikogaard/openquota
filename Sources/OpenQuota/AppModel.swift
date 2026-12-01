@@ -46,6 +46,7 @@ final class AppModel {
     private let subscriptionStore = SubscriptionConnectionStore(
         url: AppModel.appSupportDir.appendingPathComponent("connections.json"))
     private let claudeCLIRefreshRequests = ClaudeCLIRefreshRequests()
+    private let antigravityCLIRefreshRequests = AntigravityCLIRefreshRequests()
     private var statusLineReadingDates: [String: Date] = [:]
     private var codexLoginTask: Task<Void, Never>?
     private var codexLoginGeneration: UInt64 = 0
@@ -130,7 +131,9 @@ final class AppModel {
                       at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
                       options: [.skipsHiddenFiles]) else { continue }
             for file in files
-            where file.pathExtension == "json" && file.lastPathComponent != "bridge-metadata.json" {
+            where file.pathExtension == "json"
+                && file.lastPathComponent != "bridge-metadata.json"
+                && file.lastPathComponent != "cli-reading.json" {
                 if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
                    let modified = attrs[.modificationDate] as? Date {
                     dates[file.path] = modified
@@ -237,7 +240,8 @@ final class AppModel {
         if subscriptionConnections.contains(where: { $0.kind == .antigravityStatusLine }) {
             providers.append(AntigravityStatusLineProvider(
                 connections: subscriptionConnections,
-                store: subscriptionStore))
+                store: subscriptionStore,
+                refreshRequests: antigravityCLIRefreshRequests))
         }
         // Seed known reading mtimes so startup doesn't double-refresh already-loaded files,
         // while any new status-line write immediately triggers a local reload.
@@ -268,6 +272,7 @@ final class AppModel {
     func refreshNow() {
         guard !isDemo else { return }
         claudeCLIRefreshRequests.request()
+        antigravityCLIRefreshRequests.request()
         refreshSpend(force: true)
         Task {
             await scheduler?.refreshAll(force: true)
@@ -443,20 +448,32 @@ final class AppModel {
         configurationChanged()
     }
 
+    func setAntigravityCLIUsageCheck(_ enabled: Bool, for connection: SubscriptionConnection) throws {
+        guard !isDemo else { return }
+        try subscriptionStore.setCLIUsageCheck(enabled, for: connection.id)
+        if enabled { antigravityCLIRefreshRequests.request() }
+        configurationChanged()
+    }
+
     func installAntigravityStatusLine(
         label: String,
         configurationDirectory: String,
         helper: URL,
-        createDirectoryIfMissing: Bool = false
+        createDirectoryIfMissing: Bool = false,
+        cliUsageCheck: Bool = false
     ) throws {
         guard !isDemo else { return }
         let directory = (configurationDirectory as NSString).expandingTildeInPath
         let installer = AntigravityStatusLineInstaller(store: subscriptionStore)
-        _ = try installer.install(
+        let connection = try installer.install(
             label: label,
             configurationDirectory: directory,
             helperExecutable: helper,
             createDirectoryIfMissing: createDirectoryIfMissing)
+        if cliUsageCheck {
+            try subscriptionStore.setCLIUsageCheck(true, for: connection.id)
+            antigravityCLIRefreshRequests.request()
+        }
         configurationChanged()
     }
 

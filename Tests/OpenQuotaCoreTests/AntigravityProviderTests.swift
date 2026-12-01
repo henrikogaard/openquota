@@ -463,6 +463,215 @@ final class AntigravityStatusLineTests: XCTestCase {
         })
     }
 
+    func test_cliUsageCheckRunsHourlyReusesFreshAndRespectsManualRefresh() async throws {
+        let root = try makeDirectory()
+        let configDir = try makeDirectory(inside: root, name: "agy-cli")
+        let store = SubscriptionConnectionStore(url: root.appendingPathComponent("connections.json"))
+        let base = try store.addAntigravity(label: "Ultra", configurationDirectory: configDir.path)
+
+        // Passive mode (default) never invokes cliCheck.
+        let passiveCalls = CounterBox()
+        let passiveProvider = AntigravityStatusLineProvider(
+            connections: [base],
+            store: store,
+            cliCheck: { _ in
+                passiveCalls.increment()
+                return AntigravityUsageReading(
+                    recordedAt: Date(),
+                    planTier: "Google AI Ultra",
+                    buckets: [.init(id: "gemini-5h", remainingFraction: 0.9)])
+            })
+        let accounts = try await passiveProvider.accounts()
+        let descriptor = try XCTUnwrap(accounts.first)
+        do {
+            _ = try await passiveProvider.refresh(account: descriptor)
+            XCTFail("Expected awaitingReading in passive mode with no reading.json")
+        } catch ProviderError.awaitingReading {
+            // expected
+        }
+        XCTAssertEqual(passiveCalls.value, 0)
+
+        // Enable opt-in hourly CLI usage check.
+        try store.setCLIUsageCheck(true, for: base.id)
+        let enabled = try XCTUnwrap(try store.connections().first)
+        XCTAssertEqual(enabled.cliUsageCheck, true)
+
+        let calls = CounterBox()
+        let requests = AntigravityCLIRefreshRequests()
+        let provider = AntigravityStatusLineProvider(
+            connections: [enabled],
+            store: store,
+            refreshRequests: requests,
+            cliCheck: { _ in
+                let count = calls.increment()
+                return AntigravityUsageReading(
+                    recordedAt: Date(),
+                    planTier: "Google AI Ultra",
+                    buckets: [
+                        .init(
+                            id: "gemini-5h",
+                            remainingFraction: count == 1 ? 0.92 : 0.80,
+                            resetsAt: Date().addingTimeInterval(3600)),
+                    ])
+            })
+
+        // First refresh runs cliCheck and persists cli-reading.json.
+        let first = try await provider.refresh(account: descriptor)
+        XCTAssertEqual(calls.value, 1)
+        XCTAssertEqual(first.account.plan, "Google AI Ultra")
+        XCTAssertEqual(try XCTUnwrap(first.windows.first?.used), 8, accuracy: 0.1)
+        XCTAssertFalse(first.isStale)
+
+        // Immediate second refresh reuses cli-reading.json without re-running agy.
+        let second = try await provider.refresh(account: descriptor)
+        XCTAssertEqual(calls.value, 1)
+        XCTAssertEqual(try XCTUnwrap(second.windows.first?.used), 8, accuracy: 0.1)
+
+        // Manual refresh within manualFloor (< 60s) still reuses the fresh reading.
+        requests.request(now: Date().addingTimeInterval(1))
+        _ = try await provider.refresh(account: descriptor)
+        XCTAssertEqual(calls.value, 1)
+
+        // Backdate cli-reading.json by 2 minutes (> manualFloor, < 1h):
+        // automatic refresh still reuses it, while manual Refresh runs a new check.
+        let checkURL = try store.cliReadingURL(for: base.id)
+        let twoMinutesAgo = AntigravityUsageReading(
+            recordedAt: Date().addingTimeInterval(-120),
+            planTier: "Google AI Ultra",
+            buckets: [.init(id: "gemini-5h", remainingFraction: 0.92)])
+        try SubscriptionConnectionStore.writePrivate(
+            JSONEncoder.openQuota.encode(twoMinutesAgo), to: checkURL)
+
+        let autoRequests = AntigravityCLIRefreshRequests()
+        let autoProvider = AntigravityStatusLineProvider(
+            connections: [enabled],
+            store: store,
+            refreshRequests: autoRequests,
+            cliCheck: { _ in
+                calls.increment()
+                return twoMinutesAgo
+            })
+        _ = try await autoProvider.refresh(account: descriptor)
+        XCTAssertEqual(calls.value, 1)
+
+        requests.request(now: Date())
+        let manual = try await provider.refresh(account: descriptor)
+        XCTAssertEqual(calls.value, 2)
+        XCTAssertEqual(try XCTUnwrap(manual.windows.first?.used), 20, accuracy: 0.1)
+
+        // A newer passive reading.json wins over an older cli-reading.json without invoking cliCheck.
+        let passiveURL = try store.readingURL(for: base.id)
+        let newerPassive = AntigravityUsageReading(
+            recordedAt: Date().addingTimeInterval(2),
+            planTier: "Google AI Ultra",
+            buckets: [.init(id: "gemini-5h", remainingFraction: 0.50)])
+        try SubscriptionConnectionStore.writePrivate(
+            JSONEncoder.openQuota.encode(newerPassive), to: passiveURL)
+        let fromPassive = try await autoProvider.refresh(account: descriptor)
+        XCTAssertEqual(calls.value, 2)
+        XCTAssertEqual(try XCTUnwrap(fromPassive.windows.first?.used), 50, accuracy: 0.1)
+    }
+
+    func test_cliUsageCheckCapturesStatusLineInBackgroundPTYWithFakeAgy() async throws {
+        let root = try makeDirectory()
+        let fakeAgy = root.appendingPathComponent("agy")
+        // Simulates real agy startup:
+        // 1. reads --settings <file> to locate statusLine.command
+        // 2. emits initial payload with quota: null
+        // 3. emits quota without plan_tier
+        // 4. emits quota + plan_tier, then stays alive waiting for termination
+        let script = #"""
+        #!/bin/sh
+        SETTINGS=""
+        while [ $# -gt 0 ]; do
+          if [ "$1" = "--settings" ]; then
+            SETTINGS="$2"
+            shift 2
+          else
+            shift
+          fi
+        done
+        CMD=$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' "$SETTINGS" | sed 's/\\\//\//g')
+        printf '{"quota":null}\n' | /bin/sh -c "$CMD"
+        sleep 0.1
+        printf '{"quota":{"gemini-5h":{"remaining_fraction":0.95,"reset_time":"2026-12-01T15:00:00Z"}}}\n' | /bin/sh -c "$CMD"
+        sleep 0.1
+        printf '{"plan_tier":"Google AI Ultra","quota":{"gemini-5h":{"remaining_fraction":0.95,"reset_time":"2026-12-01T15:00:00Z"},"3p-5h":{"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}}}\n' | /bin/sh -c "$CMD"
+        sleep 10
+        """#
+        try Data(script.utf8).write(to: fakeAgy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeAgy.path)
+
+        let reading = try await AntigravityCLIUsageCheck.run(
+            configDirectory: root.path,
+            executablePath: fakeAgy.path,
+            timeout: 8,
+            metadataGrace: 1.0)
+        XCTAssertEqual(reading.planTier, "Google AI Ultra")
+        XCTAssertEqual(reading.buckets.map(\.id), ["gemini-5h", "3p-5h"])
+        XCTAssertEqual(try XCTUnwrap(reading.buckets.first?.remainingFraction), 0.95, accuracy: 0.0001)
+    }
+
+    func test_cliUsageCheckReturnsAfterMetadataGraceWithoutPlanTier() async throws {
+        let root = try makeDirectory()
+        let fakeAgy = root.appendingPathComponent("agy")
+        let script = #"""
+        #!/bin/sh
+        SETTINGS="$2"
+        CMD=$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' "$SETTINGS" | sed 's/\\\//\//g')
+        printf '{"quota":{"gemini-5h":{"remaining_fraction":0.88,"reset_time":"2026-12-01T15:00:00Z"}}}\n' | /bin/sh -c "$CMD"
+        sleep 10
+        """#
+        try Data(script.utf8).write(to: fakeAgy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeAgy.path)
+
+        let reading = try await AntigravityCLIUsageCheck.run(
+            configDirectory: root.path,
+            executablePath: fakeAgy.path,
+            timeout: 8,
+            metadataGrace: 0.25)
+        XCTAssertNil(reading.planTier)
+        XCTAssertEqual(reading.buckets.map(\.id), ["gemini-5h"])
+    }
+
+    func test_cliUsageCheckLaunchEnvironmentSetsGeminiHomeOnlyForCustomProfiles() {
+        let home = URL(fileURLWithPath: "/Users/tester")
+        let agy = URL(fileURLWithPath: "/Users/tester/.local/bin/agy")
+
+        let defaultEnv = AntigravityCLIUsageCheck.launchEnvironment(
+            executable: agy,
+            configDirectory: "/Users/tester/.gemini/antigravity-cli",
+            environment: ["GEMINI_HOME": "/stale"],
+            homeDirectory: home)
+        XCTAssertNil(defaultEnv["GEMINI_HOME"])
+        XCTAssertEqual(defaultEnv["AGY_CLI_DISABLE_AUTO_UPDATE"], "1")
+        XCTAssertEqual(defaultEnv["TERM"], "xterm-256color")
+
+        let customEnv = AntigravityCLIUsageCheck.launchEnvironment(
+            executable: agy,
+            configDirectory: "/Users/tester/alt-gemini/antigravity-cli",
+            environment: [:],
+            homeDirectory: home)
+        XCTAssertEqual(customEnv["GEMINI_HOME"], "/Users/tester/alt-gemini")
+    }
+
+    private final class CounterBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+        @discardableResult
+        func increment() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            count += 1
+            return count
+        }
+    }
+
     private func makeDirectory(inside parent: URL? = nil, name: String = UUID().uuidString) throws -> URL {
         let directory = (parent ?? FileManager.default.temporaryDirectory)
             .appendingPathComponent(name, isDirectory: true)
