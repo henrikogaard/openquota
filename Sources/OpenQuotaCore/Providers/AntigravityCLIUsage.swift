@@ -3,6 +3,15 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+
+@_silgen_name("posix_openpt")
+private func linux_posix_openpt(_ flags: Int32) -> Int32
+@_silgen_name("grantpt")
+private func linux_grantpt(_ fd: Int32) -> Int32
+@_silgen_name("unlockpt")
+private func linux_unlockpt(_ fd: Int32) -> Int32
+@_silgen_name("ptsname")
+private func linux_ptsname(_ fd: Int32) -> UnsafeMutablePointer<CChar>?
 #endif
 
 /// Opt-in silent background usage check for an Antigravity CLI connection.
@@ -308,15 +317,24 @@ public enum AntigravityCLIUsageCheck {
     }
 
     private static func openPTY() throws -> (master: Int32, slave: Int32) {
+        #if canImport(Glibc)
+        let master = linux_posix_openpt(O_RDWR | O_NOCTTY)
+        #else
         let master = posix_openpt(O_RDWR | O_NOCTTY)
+        #endif
         guard master >= 0 else {
             throw ProviderError.badResponse(Localized.text(
                 "Could not open terminal session for agy.",
                 "Kunne ikke åpne terminaløkt for agy."))
         }
-        guard grantpt(master) == 0,
-              unlockpt(master) == 0,
-              let namePointer = ptsname(master) else {
+        #if canImport(Glibc)
+        let granted = linux_grantpt(master) == 0 && linux_unlockpt(master) == 0
+        let namePointer = granted ? linux_ptsname(master) : nil
+        #else
+        let granted = grantpt(master) == 0 && unlockpt(master) == 0
+        let namePointer = granted ? ptsname(master) : nil
+        #endif
+        guard let namePointer else {
             _ = close(master)
             throw ProviderError.badResponse(Localized.text(
                 "Could not initialize terminal session for agy.",
