@@ -655,6 +655,43 @@ final class AntigravityStatusLineTests: XCTestCase {
         XCTAssertEqual(customEnv["GEMINI_HOME"], "/Users/tester/alt-gemini")
     }
 
+    func test_snapshotStoreHonorsHourlyStaleAfterWindow() async throws {
+        let fetchedAt = Date(timeIntervalSince1970: 1_780_000_000)
+        let reading = AntigravityUsageReading(
+            recordedAt: fetchedAt,
+            planTier: "Google AI Ultra",
+            buckets: [AntigravityUsageReading.Bucket(id: "gemini-5h", remainingFraction: 0.9, resetsAt: nil)])
+        let cliAccount = AccountIdentity(providerID: "antigravity", id: "antigravity@cli", label: "Hourly")
+        let defaultAccount = AccountIdentity(providerID: "codex", id: "codex@default", label: "Default")
+
+        let cliSnapshot = try reading.snapshot(
+            account: cliAccount, now: fetchedAt, staleAfter: AntigravityCLIUsageCheck.staleAfter)
+        let defaultSnapshot = UsageSnapshot(
+            account: defaultAccount,
+            providerID: "codex",
+            windows: [UsageWindow(id: "codex.5h", label: "5h", used: 10, limit: 100)],
+            fetchedAt: fetchedAt)
+
+        XCTAssertEqual(cliSnapshot.staleAfter, AntigravityCLIUsageCheck.staleAfter)
+        XCTAssertNil(defaultSnapshot.staleAfter)
+
+        let store = SnapshotStore()
+        await store.finishRefresh(accountID: cliAccount.id, result: .success(cliSnapshot))
+        await store.finishRefresh(accountID: defaultAccount.id, result: .success(defaultSnapshot))
+
+        // After 30 minutes: default snapshot (> 10 min) becomes stale, hourly CLI check stays fresh.
+        await store.markStale(olderThan: 300, now: fetchedAt.addingTimeInterval(30 * 60))
+        let midCLI = await store.snapshot(for: cliAccount.id)
+        let midDefault = await store.snapshot(for: defaultAccount.id)
+        XCTAssertEqual(midCLI?.isStale, false)
+        XCTAssertEqual(midDefault?.isStale, true)
+
+        // Past the 65-minute grace window: hourly CLI check is marked stale too.
+        await store.markStale(olderThan: 300, now: fetchedAt.addingTimeInterval(66 * 60))
+        let lateCLI = await store.snapshot(for: cliAccount.id)
+        XCTAssertEqual(lateCLI?.isStale, true)
+    }
+
     private final class CounterBox: @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0

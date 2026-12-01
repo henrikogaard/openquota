@@ -130,12 +130,21 @@ public actor SnapshotStore {
         refreshing.formIntersection(accountIDs)
     }
 
-    /// A snapshot is "fresh" for one refresh interval; older than that it's stale
-    /// even without an error (e.g. Mac asleep).
+    /// A snapshot is "fresh" for twice the refresh interval (or its provider's
+    /// explicit `staleAfter` window); older than that it's stale even without
+    /// an error (e.g. Mac asleep).
     public func markStale(olderThan interval: TimeInterval, now: Date = Date()) {
-        for (key, var snapshot) in snapshots where now.timeIntervalSince(snapshot.fetchedAt) > interval * 2 {
-            snapshot.isStale = true
-            snapshots[key] = snapshot
+        for (key, var snapshot) in snapshots {
+            let threshold: TimeInterval
+            if let custom = snapshot.staleAfter, custom.isFinite, custom > 0 {
+                threshold = custom
+            } else {
+                threshold = interval * 2
+            }
+            if now.timeIntervalSince(snapshot.fetchedAt) > threshold {
+                snapshot.isStale = true
+                snapshots[key] = snapshot
+            }
         }
     }
 

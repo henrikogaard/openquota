@@ -50,7 +50,8 @@ public struct ClaudeUsageReading: Codable, Sendable, Equatable {
         guard !windows.isEmpty else { throw ProviderError.badResponse(Localized.text("No Claude usage reported yet", "Claude har ikke rapportert bruk ennå")) }
         return UsageSnapshot(
             account: account, providerID: "claude", windows: windows,
-            fetchedAt: recordedAt, isStale: now.timeIntervalSince(recordedAt) > staleAfter)
+            fetchedAt: recordedAt, staleAfter: staleAfter,
+            isStale: now.timeIntervalSince(recordedAt) > staleAfter)
     }
 
     private func validate() throws {
@@ -396,7 +397,8 @@ public struct AntigravityUsageReading: Codable, Sendable, Equatable {
         identity.email = email ?? identity.email
         return UsageSnapshot(
             account: identity, providerID: "antigravity", windows: windows,
-            fetchedAt: recordedAt, isStale: now.timeIntervalSince(recordedAt) > staleAfter)
+            fetchedAt: recordedAt, staleAfter: staleAfter,
+            isStale: now.timeIntervalSince(recordedAt) > staleAfter)
     }
 
     private func validate() throws {

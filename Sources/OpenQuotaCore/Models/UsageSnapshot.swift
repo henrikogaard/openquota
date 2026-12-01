@@ -50,6 +50,10 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     public var creditsUnit: String?
     /// When this data was fetched.
     public var fetchedAt: Date
+    /// Optional provider-specific freshness window in seconds. When set,
+    /// `SnapshotStore.markStale(olderThan:)` honors this threshold instead of
+    /// twice the default poll interval.
+    public var staleAfter: TimeInterval?
     /// True when kept from a previous successful fetch after a failure.
     public var isStale: Bool
     /// Short, user-readable error when the last refresh failed.
@@ -70,6 +74,7 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
         creditsRemaining: Double? = nil,
         creditsUnit: String? = nil,
         fetchedAt: Date = Date(),
+        staleAfter: TimeInterval? = nil,
         isStale: Bool = false,
         errorMessage: String? = nil,
         lastAttemptedAt: Date? = nil,
@@ -83,6 +88,7 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
         self.creditsRemaining = creditsRemaining
         self.creditsUnit = creditsUnit
         self.fetchedAt = fetchedAt
+        self.staleAfter = staleAfter
         self.isStale = isStale
         self.errorMessage = errorMessage
         self.lastAttemptedAt = lastAttemptedAt
