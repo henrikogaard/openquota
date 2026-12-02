@@ -79,8 +79,13 @@ public struct AntigravityStatusLineProvider: UsageProvider {
             return try snapshot(latest, account: account, staleAfter: AntigravityCLIUsageCheck.staleAfter)
         }
         let fresh = try await cliCheck(connection.directory)
-        try SubscriptionConnectionStore.writePrivate(JSONEncoder.openQuota.encode(fresh), to: checkURL)
-        return try snapshot(fresh, account: account, staleAfter: AntigravityCLIUsageCheck.staleAfter)
+        let merged = AntigravityUsageReading(
+            recordedAt: fresh.recordedAt,
+            planTier: fresh.planTier ?? latest?.planTier,
+            email: fresh.email ?? latest?.email,
+            buckets: fresh.buckets)
+        try SubscriptionConnectionStore.writePrivate(JSONEncoder.openQuota.encode(merged), to: checkURL)
+        return try snapshot(merged, account: account, staleAfter: AntigravityCLIUsageCheck.staleAfter)
     }
 
     private func snapshot(

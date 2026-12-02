@@ -330,16 +330,19 @@ status-line JSON, retains only `recordedAt`, `plan_tier`, `email`, and non-disab
 `reset_in_seconds`), and atomically writes `reading.json` (`0600`). It never saves
 `cwd`, conversation IDs, titles, transcripts, prompts, or workspace paths.
 
-- Readings are passive: they update automatically within seconds whenever you
-  use `agy` interactively in Terminal (or click **Open agy in Terminal** in the
-  popover or Settings) and are marked outdated after ten minutes without a new
-  status-line update.
+- When **Check automatically every hour with agy CLI** is enabled, OpenQuota
+  runs the official `agy usage --json` command (`agy` 1.5.22+) silently in the
+  background at most once an hour (or on manual Refresh with a 60-second floor),
+  with zero prompts, zero model tokens, and no Terminal window. On older `agy`
+  builds that lack `agy usage --json`, it falls back to a hidden POSIX PTY with
+  a session-only `--settings` `statusLine` hook. Readings stay fresh for the
+  full hourly window (65-minute grace) and preserve any `plan_tier` captured
+  from passive `statusLine` runs.
+- Passive `statusLine` readings also update within seconds whenever you use
+  `agy` interactively in Terminal (or click **Open agy in Terminal** when
+  automatic CLI checking is disabled).
 - Quota belongs to the Google account and is shared across `agy`, `agy acp`
   clients (such as T3 Code, Octant, Zed, or Xcode), and the Antigravity app.
-  `agy acp` has no quota channel and does not run `statusLine`; per Google's
-  [Antigravity FAQ](https://antigravity.google/docs/faq), wrapping headless
-  `agy -p` inside third-party applications is not supported under consumer
-  plans, so OpenQuota intentionally never invokes `agy -p`.
 - Quota buckets with `remaining_fraction` display as percentage remaining
   (ordered with Gemini buckets first, then partner `3p` / Claude & GPT buckets,
   with `5h` before `weekly`); untouched buckets whose `reset_time` is Unix

@@ -166,8 +166,8 @@ struct AntigravitySetupForm: View {
                         L("Check automatically every hour with agy CLI", "Sjekk automatisk hver time med agy CLI"),
                         isOn: $cliUsageCheck)
                     Text(L(
-                        "Installs OpenQuota’s local helper in Antigravity CLI’s documented statusLine setting (settings.json). When automatic checking is enabled, OpenQuota also pings your local agy CLI silently in the background once an hour and on Refresh — no Terminal window opens and no prompt or tokens are sent. OpenQuota reads no Google OAuth tokens.",
-                        "Installerer OpenQuotas lokale hjelpeprogram i den dokumenterte statusLine-innstillingen til Antigravity CLI (settings.json). Når automatisk sjekk er på, pinger OpenQuota også din lokale agy CLI stille i bakgrunnen én gang i timen og ved Oppdater – ingen Terminal-vinduer åpnes, og ingen prompt eller tokens sendes. OpenQuota leser ingen Google OAuth-nøkler."))
+                        "Installs OpenQuota’s local helper in Antigravity CLI’s documented statusLine setting (settings.json). When automatic checking is enabled, OpenQuota also runs `agy usage --json` silently in the background once an hour and on Refresh — no Terminal window opens and no prompt or tokens are sent. OpenQuota reads no Google OAuth tokens.",
+                        "Installerer OpenQuotas lokale hjelpeprogram i den dokumenterte statusLine-innstillingen til Antigravity CLI (settings.json). Når automatisk sjekk er på, kjører OpenQuota også `agy usage --json` stille i bakgrunnen én gang i timen og ved Oppdater – ingen Terminal-vinduer åpnes, og ingen prompt eller tokens sendes. OpenQuota leser ingen Google OAuth-nøkler."))
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(L(

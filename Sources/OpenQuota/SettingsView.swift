@@ -592,8 +592,8 @@ struct AccountDetail: View {
                             }))
                             .disabled(model.isDemo)
                         Text(L(
-                            "Runs your local agy CLI silently in the background once an hour and when you press Refresh — no Terminal window opens and no prompt or model tokens are sent. OpenQuota reads no Google OAuth tokens.",
-                            "Kjører din lokale agy CLI stille i bakgrunnen én gang i timen og når du trykker Oppdater – ingen Terminal-vinduer åpnes, og ingen prompt eller modelltokens sendes. OpenQuota leser ingen Google OAuth-nøkler."))
+                            "Runs `agy usage --json` silently in the background once an hour and when you press Refresh (falling back to statusLine on older agy builds) — no Terminal window opens and no prompt or model tokens are sent. OpenQuota reads no Google OAuth tokens.",
+                            "Kjører `agy usage --json` stille i bakgrunnen én gang i timen og når du trykker Oppdater (med statusLine som reserve på eldre agy-versjoner) – ingen Terminal-vinduer åpnes, og ingen prompt eller modelltokens sendes. OpenQuota leser ingen Google OAuth-nøkler."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {

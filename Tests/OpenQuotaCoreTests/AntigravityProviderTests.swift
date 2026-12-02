@@ -572,16 +572,157 @@ final class AntigravityStatusLineTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(fromPassive.windows.first?.used), 50, accuracy: 0.1)
     }
 
+    func test_parseUsageCommandJSONParsesLiveAgyUsageShapeAndRejectsInvalidPayloads() throws {
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        let payload = """
+        {
+          "conversation_id": "",
+          "status": "SUCCESS",
+          "duration_seconds": 0,
+          "num_turns": 0,
+          "usage": {"total_tokens": 0},
+          "command": {
+            "name": "usage",
+            "data": {
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "buckets": [
+                    {
+                      "id": "gemini-weekly",
+                      "name": "Weekly Limit Remaining",
+                      "window": "weekly",
+                      "remaining_fraction": 0.77,
+                      "reset_time": "2026-12-08T10:15:34Z"
+                    },
+                    {
+                      "id": "gemini-5h",
+                      "name": "Five Hour Limit Remaining",
+                      "window": "5h",
+                      "remaining_fraction": 0.67,
+                      "reset_time": "2026-12-02T21:46:59Z"
+                    }
+                  ]
+                },
+                {
+                  "name": "Claude and GPT models",
+                  "buckets": [
+                    {
+                      "id": "3p-weekly",
+                      "window": "weekly",
+                      "remaining_fraction": 1,
+                      "reset_time": "1970-01-01T00:00:00Z"
+                    },
+                    {
+                      "id": "3p-5h",
+                      "window": "5h",
+                      "remaining_fraction": 1,
+                      "reset_time": "1970-01-01T00:00:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+        let reading = try XCTUnwrap(AntigravityUsageReading.parseUsageCommandJSON(Data(payload.utf8), now: now))
+        XCTAssertNil(reading.planTier)
+        XCTAssertEqual(reading.buckets.map(\.id), ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"])
+        XCTAssertEqual(try XCTUnwrap(reading.buckets[0].remainingFraction), 0.67, accuracy: 0.0001)
+        XCTAssertNotNil(reading.buckets[0].resetsAt)
+        XCTAssertNil(reading.buckets[2].resetsAt)
+        XCTAssertNil(reading.buckets[3].resetsAt)
+
+        // Failed command status throws.
+        let errorPayload = #"{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}"#
+        XCTAssertThrowsError(try AntigravityUsageReading.parseUsageCommandJSON(Data(errorPayload.utf8), now: now))
+
+        // Out-of-range remaining_fraction throws.
+        let invalidPayload = """
+        {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":1.5}]}]}}}
+        """
+        XCTAssertThrowsError(try AntigravityUsageReading.parseUsageCommandJSON(Data(invalidPayload.utf8), now: now))
+
+        // Non-usage command returns nil.
+        let otherCommand = #"{"status":"SUCCESS","command":{"name":"help","data":{"groups":[]}}}"#
+        XCTAssertNil(try AntigravityUsageReading.parseUsageCommandJSON(Data(otherCommand.utf8), now: now))
+    }
+
+    func test_cliUsageCheckPrefersAgyUsageJSONWithoutStartingPTY() async throws {
+        let root = try makeDirectory()
+        let fakeAgy = root.appendingPathComponent("agy")
+        let script = #"""
+        #!/bin/sh
+        if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+          printf '{"status":"SUCCESS","num_turns":0,"usage":{"total_tokens":0},"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0.80,"reset_time":"2026-12-08T10:15:34Z"},{"id":"gemini-5h","remaining_fraction":0.65,"reset_time":"2026-12-02T21:46:59Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}\n'
+          exit 0
+        fi
+        # Refuse PTY fallback to prove `agy usage --json` succeeded directly.
+        exit 99
+        """#
+        try Data(script.utf8).write(to: fakeAgy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeAgy.path)
+
+        let reading = try await AntigravityCLIUsageCheck.run(
+            configDirectory: root.path,
+            executablePath: fakeAgy.path,
+            timeout: 8)
+        XCTAssertEqual(reading.buckets.map(\.id), ["gemini-5h", "gemini-weekly", "3p-5h"])
+        XCTAssertEqual(try XCTUnwrap(reading.buckets[0].remainingFraction), 0.65, accuracy: 0.0001)
+        XCTAssertNil(reading.buckets[2].resetsAt)
+    }
+
+    func test_cliUsageCheckPreservesPlanTierFromPriorPassiveReading() async throws {
+        let root = try makeDirectory()
+        let configDir = try makeDirectory(inside: root, name: "antigravity-cli")
+        let store = SubscriptionConnectionStore(url: root.appendingPathComponent("connections.json"))
+        let installer = AntigravityStatusLineInstaller(store: store)
+        let connection = try installer.install(
+            label: "Antigravity",
+            configurationDirectory: configDir.path,
+            helperExecutable: try makeHelper(root))
+        try store.setCLIUsageCheck(true, for: connection.id)
+
+        // Write a stale passive statusLine reading carrying plan_tier.
+        let oldPassive = AntigravityUsageReading(
+            recordedAt: Date().addingTimeInterval(-4000),
+            planTier: "Google AI Ultra",
+            buckets: [AntigravityUsageReading.Bucket(id: "gemini-5h", remainingFraction: 0.4, resetsAt: nil)])
+        try SubscriptionConnectionStore.writePrivate(
+            JSONEncoder.openQuota.encode(oldPassive),
+            to: try store.readingURL(for: connection.id))
+
+        let provider = AntigravityStatusLineProvider(
+            connections: try store.connections(),
+            store: store,
+            cliCheck: { _ in
+                // Simulates `agy usage --json` (no plan_tier field).
+                AntigravityUsageReading(
+                    recordedAt: Date(),
+                    planTier: nil,
+                    buckets: [AntigravityUsageReading.Bucket(id: "gemini-5h", remainingFraction: 0.85, resetsAt: nil)])
+            })
+        let accounts = try await provider.accounts()
+        let snapshot = try await provider.refresh(account: try XCTUnwrap(accounts.first))
+        XCTAssertEqual(snapshot.account.plan, "Google AI Ultra")
+        XCTAssertEqual(try XCTUnwrap(snapshot.windows.first?.used), 15, accuracy: 0.1)
+    }
+
     func test_cliUsageCheckCapturesStatusLineInBackgroundPTYWithFakeAgy() async throws {
         let root = try makeDirectory()
         let fakeAgy = root.appendingPathComponent("agy")
-        // Simulates real agy startup:
-        // 1. reads --settings <file> to locate statusLine.command
-        // 2. emits initial payload with quota: null
-        // 3. emits quota without plan_tier
-        // 4. emits quota + plan_tier, then stays alive waiting for termination
+        // Simulates older agy (< 1.5.22) without `usage --json`:
+        // 1. rejects `usage` so AntigravityCLIUsageCheck falls back to PTY
+        // 2. reads --settings <file> to locate statusLine.command
+        // 3. emits initial payload with quota: null
+        // 4. emits quota without plan_tier
+        // 5. emits quota + plan_tier, then stays alive waiting for termination
         let script = #"""
         #!/bin/sh
+        if [ "$1" = "usage" ]; then
+          exit 2
+        fi
         SETTINGS=""
         while [ $# -gt 0 ]; do
           if [ "$1" = "--settings" ]; then
@@ -617,6 +758,9 @@ final class AntigravityStatusLineTests: XCTestCase {
         let fakeAgy = root.appendingPathComponent("agy")
         let script = #"""
         #!/bin/sh
+        if [ "$1" = "usage" ]; then
+          exit 2
+        fi
         SETTINGS="$2"
         CMD=$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' "$SETTINGS" | sed 's/\\\//\//g')
         printf '{"quota":{"gemini-5h":{"remaining_fraction":0.88,"reset_time":"2026-12-01T15:00:00Z"}}}\n' | /bin/sh -c "$CMD"
