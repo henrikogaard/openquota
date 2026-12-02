@@ -266,14 +266,16 @@ public struct AntigravityUsageReading: Codable, Sendable, Equatable {
         self.buckets = buckets
     }
 
+    private struct RawBucket: Decodable {
+        let id: String?
+        let remaining_fraction: Double?
+        let remaining_amount: Double?
+        let reset_time: String?
+        let reset_in_seconds: Double?
+        let disabled: Bool?
+    }
+
     public static func capture(_ input: Data, now: Date = Date()) throws -> Self? {
-        struct RawBucket: Decodable {
-            let remaining_fraction: Double?
-            let remaining_amount: Double?
-            let reset_time: String?
-            let reset_in_seconds: Double?
-            let disabled: Bool?
-        }
         struct Input: Decodable {
             let quota: [String: RawBucket]?
             let plan_tier: String?
@@ -295,63 +297,9 @@ public struct AntigravityUsageReading: Codable, Sendable, Equatable {
         var parsedBuckets: [Bucket] = []
         for id in rawQuota.keys.sorted(by: Self.bucketOrder) {
             guard let raw = rawQuota[id] else { continue }
-            if raw.disabled == true { continue }
-            let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedID.isEmpty, trimmedID.utf8.count <= 128 else {
-                throw ProviderError.badResponse(Localized.text(
-                    "Invalid Antigravity quota window",
-                    "Ugyldig kvotevindu fra Antigravity"))
+            if let bucket = try parseBucket(id: id, raw: raw, now: now) {
+                parsedBuckets.append(bucket)
             }
-            if let fraction = raw.remaining_fraction {
-                guard fraction.isFinite, (0...1).contains(fraction) else {
-                    throw ProviderError.badResponse(Localized.text(
-                        "Invalid Antigravity quota window",
-                        "Ugyldig kvotevindu fra Antigravity"))
-                }
-            }
-            if let amount = raw.remaining_amount {
-                guard amount.isFinite, amount >= 0 else {
-                    throw ProviderError.badResponse(Localized.text(
-                        "Invalid Antigravity quota window",
-                        "Ugyldig kvotevindu fra Antigravity"))
-                }
-            }
-            if let seconds = raw.reset_in_seconds {
-                guard seconds.isFinite, seconds >= 0 else {
-                    throw ProviderError.badResponse(Localized.text(
-                        "Invalid Antigravity quota window",
-                        "Ugyldig kvotevindu fra Antigravity"))
-                }
-            }
-
-            // Antigravity emits Unix epoch 0 ("1970-01-01T00:00:00Z") for
-            // untouched buckets that have not started a reset window yet.
-            let resetsAt: Date?
-            if let resetTime = raw.reset_time, let parsed = parseISO8601(resetTime) {
-                resetsAt = parsed.timeIntervalSince1970 > 0 ? parsed : nil
-            } else if let seconds = raw.reset_in_seconds {
-                resetsAt = (seconds == 0 && raw.remaining_fraction == 1)
-                    ? nil
-                    : now.addingTimeInterval(seconds)
-            } else {
-                resetsAt = nil
-            }
-
-            let fraction: Double?
-            if let rawFraction = raw.remaining_fraction {
-                fraction = rawFraction
-            } else if raw.remaining_amount == nil, resetsAt != nil {
-                // Go/proto3 JSON may omit a zero remaining_fraction when a bucket is exhausted.
-                fraction = 0
-            } else {
-                fraction = nil
-            }
-            guard fraction != nil || raw.remaining_amount != nil else { continue }
-            parsedBuckets.append(Bucket(
-                id: trimmedID,
-                remainingFraction: fraction,
-                remainingAmount: raw.remaining_amount,
-                resetsAt: resetsAt))
         }
 
         guard !parsedBuckets.isEmpty else { return nil }
@@ -360,6 +308,129 @@ public struct AntigravityUsageReading: Codable, Sendable, Equatable {
         let reading = Self(recordedAt: now, planTier: planTier, email: email, buckets: parsedBuckets)
         try reading.validate()
         return reading
+    }
+
+    /// Parses the JSON emitted by `agy usage --json` (introduced in `agy` 1.5.22).
+    /// Retains only normalized quota buckets and optional plan/email metadata.
+    public static func parseUsageCommandJSON(_ input: Data, now: Date = Date()) throws -> Self? {
+        struct Group: Decodable {
+            let buckets: [RawBucket]?
+        }
+        struct CommandData: Decodable {
+            let groups: [Group]?
+            let plan_tier: String?
+            let email: String?
+        }
+        struct CommandPayload: Decodable {
+            let name: String?
+            let data: CommandData?
+        }
+        struct Input: Decodable {
+            let status: String?
+            let command: CommandPayload?
+            let plan_tier: String?
+            let email: String?
+        }
+        guard input.count <= 1_048_576 else {
+            throw ProviderError.badResponse(Localized.text(
+                "Antigravity usage output too large",
+                "Bruksdata fra Antigravity er for store"))
+        }
+        let decoded = try JSONDecoder().decode(Input.self, from: input)
+        if let status = decoded.status, status.uppercased() != "SUCCESS" {
+            throw ProviderError.badResponse(Localized.text(
+                "Antigravity usage command failed",
+                "Antigravity-brukskommandoen feilet"))
+        }
+        guard decoded.command?.name == "usage",
+              let groups = decoded.command?.data?.groups else { return nil }
+
+        var bucketsByID: [String: Bucket] = [:]
+        var rawCount = 0
+        for group in groups {
+            for raw in group.buckets ?? [] {
+                rawCount += 1
+                guard rawCount <= maxBuckets else {
+                    throw ProviderError.badResponse(Localized.text(
+                        "Too many Antigravity quota buckets",
+                        "For mange kvoter fra Antigravity"))
+                }
+                guard let id = raw.id else { continue }
+                if let bucket = try parseBucket(id: id, raw: raw, now: now) {
+                    bucketsByID[bucket.id] = bucket
+                }
+            }
+        }
+
+        let parsedBuckets = bucketsByID.keys
+            .sorted(by: Self.bucketOrder)
+            .compactMap { bucketsByID[$0] }
+        guard !parsedBuckets.isEmpty else { return nil }
+        let planTier = sanitizedPlan(decoded.command?.data?.plan_tier ?? decoded.plan_tier)
+        let email = sanitizedEmail(decoded.command?.data?.email ?? decoded.email)
+        let reading = Self(recordedAt: now, planTier: planTier, email: email, buckets: parsedBuckets)
+        try reading.validate()
+        return reading
+    }
+
+    private static func parseBucket(id: String, raw: RawBucket, now: Date) throws -> Bucket? {
+        if raw.disabled == true { return nil }
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty, trimmedID.utf8.count <= 128 else {
+            throw ProviderError.badResponse(Localized.text(
+                "Invalid Antigravity quota window",
+                "Ugyldig kvotevindu fra Antigravity"))
+        }
+        if let fraction = raw.remaining_fraction {
+            guard fraction.isFinite, (0...1).contains(fraction) else {
+                throw ProviderError.badResponse(Localized.text(
+                    "Invalid Antigravity quota window",
+                    "Ugyldig kvotevindu fra Antigravity"))
+            }
+        }
+        if let amount = raw.remaining_amount {
+            guard amount.isFinite, amount >= 0 else {
+                throw ProviderError.badResponse(Localized.text(
+                    "Invalid Antigravity quota window",
+                    "Ugyldig kvotevindu fra Antigravity"))
+            }
+        }
+        if let seconds = raw.reset_in_seconds {
+            guard seconds.isFinite, seconds >= 0 else {
+                throw ProviderError.badResponse(Localized.text(
+                    "Invalid Antigravity quota window",
+                    "Ugyldig kvotevindu fra Antigravity"))
+            }
+        }
+
+        // Antigravity emits Unix epoch 0 ("1970-01-01T00:00:00Z") for
+        // untouched buckets that have not started a reset window yet.
+        let resetsAt: Date?
+        if let resetTime = raw.reset_time, let parsed = parseISO8601(resetTime) {
+            resetsAt = parsed.timeIntervalSince1970 > 0 ? parsed : nil
+        } else if let seconds = raw.reset_in_seconds {
+            resetsAt = (seconds == 0 && raw.remaining_fraction == 1)
+                ? nil
+                : now.addingTimeInterval(seconds)
+        } else {
+            resetsAt = nil
+        }
+
+        let fraction: Double?
+        if let rawFraction = raw.remaining_fraction {
+            fraction = rawFraction
+        } else if raw.remaining_amount == nil, resetsAt != nil {
+            // Go/proto3 JSON may omit a zero remaining_fraction when a bucket is exhausted.
+            fraction = 0
+        } else {
+            fraction = nil
+        }
+        guard fraction != nil || raw.remaining_amount != nil else { return nil }
+        return Bucket(
+            id: trimmedID,
+            remainingFraction: fraction,
+            remainingAmount: raw.remaining_amount,
+            resetsAt: resetsAt)
     }
 
     public func snapshot(

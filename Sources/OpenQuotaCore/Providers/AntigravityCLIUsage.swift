@@ -15,10 +15,12 @@ private func linux_ptsname(_ fd: Int32) -> UnsafeMutablePointer<CChar>?
 #endif
 
 /// Opt-in silent background usage check for an Antigravity CLI connection.
-/// Runs the user's unmodified `agy` CLI in a hidden POSIX PTY with a
-/// session-only `--settings` `statusLine` capture hook, waits for `agy` to
-/// emit its startup quota snapshot (typically ~2 seconds, with zero prompts
-/// and zero model tokens spent), and immediately terminates the process.
+/// Prefers the official `agy usage --json` subcommand (introduced in `agy`
+/// 1.5.22), which returns structured quota buckets in ~2 seconds with zero
+/// prompts, zero model tokens, and no PTY. On older `agy` builds that do not
+/// yet support `agy usage --json`, falls back to running the unmodified `agy`
+/// CLI in a hidden POSIX PTY with a session-only `--settings` `statusLine`
+/// capture hook and terminating it as soon as the startup snapshot arrives.
 /// OpenQuota never reads Google OAuth tokens or calls internal APIs.
 public enum AntigravityCLIUsageCheck {
     /// Automatic background check interval (1 hour).
@@ -28,7 +30,7 @@ public enum AntigravityCLIUsageCheck {
     /// Readings stay current until the next scheduled hourly check is overdue.
     public static let staleAfter: TimeInterval = minimumInterval + 5 * 60
     public static let timeout: TimeInterval = 15
-    /// Brief grace window after `quota` arrives so `plan_tier` can populate too.
+    /// Brief grace window after `quota` arrives in PTY fallback so `plan_tier` can populate too.
     public static let metadataGrace: TimeInterval = 1.2
 
     public static func run(
@@ -50,11 +52,40 @@ public enum AntigravityCLIUsageCheck {
             configDirectory: configDirectory,
             environment: environment,
             homeDirectory: homeDirectory)
+        do {
+            if let reading = try await runUsageCommand(
+                executable: executable,
+                environment: env,
+                timeout: timeout) {
+                return reading
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch ProviderError.timedOut {
+            throw ProviderError.timedOut
+        } catch {
+            // Older agy builds (< 1.5.22) do not support `agy usage --json`;
+            // fall back to the silent PTY statusLine capture below.
+        }
         return try await runInPTY(
             executable: executable,
             environment: env,
             timeout: timeout,
             metadataGrace: metadataGrace)
+    }
+
+    private static func runUsageCommand(
+        executable: URL,
+        environment: [String: String],
+        timeout: TimeInterval
+    ) async throws -> AntigravityUsageReading? {
+        let output = try await CLIProvider.run(
+            binary: executable,
+            args: ["usage", "--json"],
+            environment: environment,
+            currentDirectory: FileManager.default.temporaryDirectory,
+            timeout: timeout)
+        return try AntigravityUsageReading.parseUsageCommandJSON(output, now: Date())
     }
 
     static func resolveExecutable(
