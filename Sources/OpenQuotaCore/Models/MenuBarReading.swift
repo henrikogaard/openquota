@@ -403,22 +403,20 @@ public struct MenuBarReading: Sendable, Equatable {
         return items
     }
 
-    /// One tightest reading per distinct account inside a provider group.
-    /// Connections sharing the same provider + non-empty email count once so
-    /// merged averages aren't double-weighted (fresh reading wins over stale).
+    /// One tightest reading per distinct quota pool inside a provider group.
+    /// Connections reading the same shared quota pool count once so merged
+    /// summaries aren't double-weighted (fresh reading wins over stale).
     private static func deduplicatedReadings(
         in group: [UsageSnapshot],
         windowFilter: MenuBarWindowFilter
     ) -> [MenuBarReading] {
         let rawReadings = group.compactMap { select(from: [$0], windowFilter: windowFilter) }
-        var seenEmails: [String: Int] = [:]
+        var seenKeys: [String: Int] = [:]
         var result: [MenuBarReading] = []
 
         for reading in rawReadings {
-            let email = reading.snapshot.account.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if let email, !email.isEmpty {
-                let dedupeKey = "\(reading.snapshot.providerID)|\(email)"
-                if let existingIndex = seenEmails[dedupeKey] {
+            if let dedupeKey = duplicateAccountKey(for: reading.snapshot) {
+                if let existingIndex = seenKeys[dedupeKey] {
                     let existing = result[existingIndex]
                     let preferNew = (existing.snapshot.isStale && !reading.snapshot.isStale)
                         || (existing.snapshot.isStale == reading.snapshot.isStale
@@ -428,10 +426,37 @@ public struct MenuBarReading: Sendable, Equatable {
                     }
                     continue
                 }
-                seenEmails[dedupeKey] = result.count
+                seenKeys[dedupeKey] = result.count
             }
             result.append(reading)
         }
         return result
+    }
+
+    /// Deduplication key for snapshots known to read the same underlying quota pool.
+    ///
+    /// - `claude`, `codex`, and `antigravity` share one quota pool per signed-in email
+    ///   across local connections.
+    /// - `opencode-console` scopes quotas and budgets per workspace (`<entryID>#<workspaceID>`),
+    ///   so distinct workspaces under one sign-in email remain separate while duplicate
+    ///   connections to the same workspace still deduplicate.
+    /// - Other providers are never collapsed by email alone.
+    private static func duplicateAccountKey(for snapshot: UsageSnapshot) -> String? {
+        guard let email = snapshot.account.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !email.isEmpty else {
+            return nil
+        }
+        switch snapshot.providerID {
+        case "claude", "codex", "antigravity":
+            return "\(snapshot.providerID)|\(email)"
+        case "opencode-console":
+            guard let workspaceID = OpenCodeConsoleProvider.split(snapshot.account.id)?.workspaceID,
+                  !workspaceID.isEmpty else {
+                return nil
+            }
+            return "\(snapshot.providerID)|\(email)|\(workspaceID)"
+        default:
+            return nil
+        }
     }
 }

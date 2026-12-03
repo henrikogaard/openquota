@@ -167,6 +167,81 @@ final class MenuBarReadingTests: XCTestCase {
         XCTAssertEqual(lowest[1].percentRemaining ?? -1, 40, accuracy: 0.001)
     }
 
+    func test_deduplicationPreservesDistinctOpenCodeWorkspacesAndOtherProviderAccounts() {
+        let earlier = Date(timeIntervalSince1970: 1_000)
+        let later = Date(timeIntervalSince1970: 2_000)
+
+        // One OpenCode sign-in with two distinct workspaces sharing the same email:
+        // ws-low (10% left, fetched earlier) and ws-high (90% left, fetched later).
+        let wsLow = UsageSnapshot(
+            account: AccountIdentity(
+                providerID: "opencode-console",
+                id: "opencode-console@11111111#ws-low",
+                label: "Personal",
+                email: "user@example.com"
+            ),
+            providerID: "opencode-console",
+            windows: [.init(id: "go-week", label: "Weekly", used: 90, limit: 100)],
+            fetchedAt: earlier
+        )
+        let wsHigh = UsageSnapshot(
+            account: AccountIdentity(
+                providerID: "opencode-console",
+                id: "opencode-console@11111111#ws-high",
+                label: "Team",
+                email: "user@example.com"
+            ),
+            providerID: "opencode-console",
+            windows: [.init(id: "go-week", label: "Weekly", used: 10, limit: 100)],
+            fetchedAt: later
+        )
+        // A second stale sign-in targeting the same ws-high workspace should still dedupe.
+        let wsHighDuplicateStale = UsageSnapshot(
+            account: AccountIdentity(
+                providerID: "opencode-console",
+                id: "opencode-console@22222222#ws-high",
+                label: "Team (old)",
+                email: "USER@example.com"
+            ),
+            providerID: "opencode-console",
+            windows: [.init(id: "go-week", label: "Weekly", used: 50, limit: 100)],
+            fetchedAt: earlier,
+            isStale: true
+        )
+
+        // Unknown/custom provider accounts with the same email must not be collapsed.
+        let customA = UsageSnapshot(
+            account: AccountIdentity(providerID: "custom", id: "custom-a", label: "Org A", email: "user@example.com"),
+            providerID: "custom",
+            windows: [.init(id: "month", label: "Monthly", used: 80, limit: 100)],
+            fetchedAt: earlier
+        )
+        let customB = UsageSnapshot(
+            account: AccountIdentity(providerID: "custom", id: "custom-b", label: "Org B", email: "user@example.com"),
+            providerID: "custom",
+            windows: [.init(id: "month", label: "Monthly", used: 20, limit: 100)],
+            fetchedAt: later
+        )
+
+        let snapshots = [wsLow, wsHighDuplicateStale, wsHigh, customA, customB]
+
+        let lowest = MenuBarReading.selectItems(from: snapshots, scope: .allProviders, strategy: .mergeLowest)
+        XCTAssertEqual(lowest.map(\.groupKey), ["opencode-console", "custom"])
+        XCTAssertEqual(lowest[0].sourceReadings.count, 2)
+        XCTAssertEqual(lowest[0].percentRemaining ?? -1, 10, accuracy: 0.001)
+        XCTAssertEqual(lowest[1].sourceReadings.count, 2)
+        XCTAssertEqual(lowest[1].percentRemaining ?? -1, 20, accuracy: 0.001)
+
+        let avg = MenuBarReading.selectItems(from: snapshots, scope: .allProviders, strategy: .mergeAverage)
+        XCTAssertEqual(avg[0].sourceReadings.count, 2)
+        XCTAssertEqual(avg[0].percentRemaining ?? -1, 50, accuracy: 0.001)
+        XCTAssertEqual(avg[1].percentRemaining ?? -1, 50, accuracy: 0.001)
+
+        let highest = MenuBarReading.selectItems(from: snapshots, scope: .allProviders, strategy: .mergeHighest)
+        XCTAssertEqual(highest[0].percentRemaining ?? -1, 90, accuracy: 0.001)
+        XCTAssertEqual(highest[1].percentRemaining ?? -1, 80, accuracy: 0.001)
+    }
+
     func test_selectedScopeRespectsChosenAccountsOrProvidersAndShowsUnavailableAsNil() {
         let claudeA = UsageSnapshot(
             account: AccountIdentity(providerID: "claude", id: "c-1", label: "Personal"),
