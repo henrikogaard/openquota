@@ -1,64 +1,72 @@
 # DESIGN
 
-Goal: looks like Apple made it. Quiet, monochrome, one glance.
+Goal: looks like Apple made it, sharing Tidegauge's crisp macOS 26 visual craft. Quiet surfaces, semantic health rings, one glance.
 
 ## Platform
 
-macOS 26 Tahoe and later. The popover window keeps the system material; its cards are flat fills, not glass.
+macOS 26 Tahoe and later. The popover window keeps the system material; its cards are elevated flat fills with continuous 14pt corners and top-sheen hairline borders, not nested glass.
 
-## Popover (compact flat cards)
+## Popover (Tidegauge-aligned elevated cards)
 
-- Title row: app name and account count. Optional local-spend tile below it:
-  big total, period picker, and a thin bar splitting Claude and Codex.
-- A small-caps "Plans" heading, then one **always-expanded flat card per
-  provider** (quiet fill, hairline edge, no glass). The header is one line:
-  glyph, name, experimental badge, account subtitle (truncated, full text in
-  help), usage-page arrow.
-- Every window remains visible on one line: small ring, label, short reset
-  ("3d 8h · Sun"), percentage left. The percentage column is 38pt wide so
+- Title row: app name (15pt semibold) and account count.
+- Local-spend module: Tidegauge-style capsule period pills (Today, Yesterday, 7 Days, 30 Days) above an ambient-tinted hero spend card with tinted header, bold rounded total, Tidegauge mini sparkline for multi-day ranges, provider split bar, and compact legend.
+- A small-caps "Plans" heading, then one **always-expanded elevated flat card per
+  provider** (quiet fill, top-sheen hairline edge, continuous 14pt corners). The header is one line:
+  rounded-square glyph, name, experimental pill badge, account subtitle (truncated, full text in
+  help), hover-highlighted action/usage-page arrow.
+- Every window remains visible on one line: 15pt semantic health ring, label, short reset
+  ("3d 8h · Sun"), percentage left. The percentage column is 44pt wide so
   values align. Windows without a meter keep the two-line row. A provider
-  with several accounts adds a one-line account header above each group.
-- Rings and percentages are grey until usage gets tight: orange at 80% used,
-  red at 90%.
+  with several accounts adds a hairline divider and one-line account header above each group.
+- Rings and percentages carry semantic health colors: emerald green above 50% left
+  and on pace, warm amber below 50% left or burning ahead of pace (`empty in …`),
+  orange at 80% used, red at 90% used.
+- A header toggle (and General → Popover) switches between always-expanded provider
+  cards and a Tidegauge-style **compact single-card plans list** (one row per account
+  showing semantic ring, `on track` / `empty in …` pace or reset, and percentage;
+  click any row to expand full windows, balances, and links inline).
 - OpenRouter keeps account balance separate from lifetime key spend and key
   allowance, using currency amounts. Period spending stays in account details.
   A per-account USD warning threshold defaults to $5; $0 turns it off. Endpoint
   permission and availability warnings stay scoped to the missing reading.
-- Balances and errors stay visible; error text wraps in full. Last successful
-  reading and source appear only for a saved (stale) reading or an error. The
-  footer carries the overall update time.
+- Balances are separated from window rings by a subtle hairline divider; errors sit
+  in subtle tinted callouts and wrap in full. Last successful reading and source
+  appear only for a saved (stale) reading or an error.
 - Accounts sharing one sign-in show a one-line "Shared with …" note; the full
   explanation is in its help text and the Settings detail.
-- Bottom: freshness text, borderless Refresh button, and Options menu containing
-  Add Account, Settings, Check for Updates, and Quit.
+- Bottom: quiet freshness status line above a Tidegauge-style tactile action bar:
+  left capsule "Open OpenQuota" button, right circular icon buttons for Add Account,
+  Refresh, Settings (with Check for Updates in context menu and General), and Quit.
 - Height follows content up to the screen height minus 140pt (never below
-  600pt), then scrolls with no visible scrollbar and a soft edge fade.
-- Settings meters show what's **left**: system accent normally, orange at 80% used, red at 90%.
-- Menu bar (General → Menu Bar): icon only, percentage only, icon + percentage, or provider + percentage. Default is the lowest remaining percentage across all accounts; an account and optionally a specific window can be pinned. Never switch away from an unavailable pinned source. Hover/accessibility text identifies provider, account, window, timestamp, and cached state. Cached readings are dimmed; unavailable percentages show an em dash. Existing icon-only preferences are preserved.
+  620pt), then scrolls with no visible scrollbar and a soft edge fade.
+- Settings meters show what's **left** in the same semantic health palette.
+- Menu bar (General → Menu Bar): icon only, percentage only, icon + percentage, provider + percentage, or compact Retina graphic styles: provider icon + percentage, stacked icon over percentage, stacked short code over percentage, and mini quota rings around provider icons. Reading scope supports lowest across all accounts (default), one pinned account (+ optional window), all providers, or user-selected providers/accounts with custom ↑/↓ ordering and a window preference (tightest, weekly, or session/5h). For multi-provider modes, accounts under the same provider can either be chosen/shown separately or merged per provider (average, highest left, or lowest left, deduplicating shared emails). Optional toggle appends today's compact estimated spend (`$5.10` / `$1.1k`). Never switch away from an unavailable pinned/selected source. Hover/accessibility text lists every displayed provider, account, merge summary, window, timestamp, and cached state. Cached readings are dimmed; unavailable percentages show an em dash. Existing icon-only and pinned-account preferences are preserved.
+- Notifications (General → Notifications): opt-in quiet local macOS notifications when a fresh window crosses below a configurable remaining threshold (10–25%) or resets back to full (≥95%) after running low. First observations never fire on launch.
 
-## Settings (native toolbar tabs)
+## Main Window (Tidegauge-aligned dashboard & settings)
 
-- All three tabs share one flexible size: the window opens at 900 × 760pt
+- All four tabs share one flexible size: the window opens at 900 × 760pt
   (with title bar), can be resized (content minimum 680 × 520pt), keeps its
   size across tabs, and remembers it between launches. General scrolls if the
   window is too short.
-- General has a Language picker: Same as system, English, Norsk bokmål. It
-  applies at once to the popover and Settings; system dialogs keep the system
-  language.
-- `TabView` toolbar tabs: Accounts, History and General. History shows a range
-  picker (today, yesterday, last 7 days, 30 days, 90 days, 1 year, all),
-  using a menu when the segmented options cannot fit. It includes a cost/tokens/footprint
-  switch, the total with
-  a row per source (Claude CLI, Claude Desktop, each profile folder, Codex;
-  email when known), a stacked bar chart per source (days, weeks or months;
-  oranges for Claude, greens for Codex, blue OpenCode, purple Vibe, grey Copilot, indigo Antigravity), top models, catch-up progress, and
-  the saved-history note with Delete. Accounts has a Mail-style bordered
-  list with a bottom +/− bar, alongside a grouped detail `Form`.
+- `TabView` toolbar tabs: Overview, Accounts, History and General.
+- Overview opens with three ambient-tinted Tidegauge hero tiles (Tightest Quota,
+  Spend Today with provider split bar, and 30-Day Spend with Tidegauge sparkline),
+  followed by a responsive two-column grid of elevated provider cards.
+- Accounts pairs a Tidegauge elevated sidebar (with live semantic health rings per
+  account and circular +/− actions) with a hero account header card above the
+  grouped detail `Form`.
+- History uses Tidegauge capsule pills for range (today, yesterday, 7 days,
+  30 days, 90 days, 1 year, all) and metric (cost, tokens, footprint), falling
+  back to a menu when narrow. Summary, stacked bar chart (with dashed guides),
+  top models, and Footprint tiles each sit inside elevated flat cards.
+- General has a live Menu Bar preview chip plus a Language picker (Same as
+  system, English, Norsk bokmål) applying immediately to popover and main window.
 - Account rows separate provider, account label, and optional experimental badge.
   Long names have help text. Detail includes source, plan, usage, freshness, and
   replacement/recovery actions.
-- Add Account is a searchable provider grid leading to a connection form.
-  Tiles reserve two text lines; names are not shrunk to fit.
+- Add Account is a searchable Tidegauge squircle provider grid leading to a
+  connection form. Tiles reserve two text lines; names are not shrunk to fit.
 - Forms share a fixed bottom Cancel/primary action row outside scrolling content.
   Claude has a copyable separate-profile command and passive-update explanation.
   OpenCode Go distinguishes workspace keys from additional local sign-in files.
@@ -73,45 +81,46 @@ Monochrome SF Symbols per provider, monogram fallback. Never provider logos.
 
 ```css
 :root {
-  --oq-popover-width: 340px;
-  --oq-popover-max-content-height: 600px;
-  --oq-inset: 12px;
-  --oq-module-spacing: 8px;
-  --oq-module-radius: 10px;
-  --oq-module-padding: 10px;
+  --oq-popover-width: 360px;
+  --oq-popover-max-content-height: 620px;
+  --oq-inset: 14px;
+  --oq-module-spacing: 10px;
+  --oq-module-radius: 14px;
+  --oq-module-padding: 12px;
   --oq-meter-height: 6px;
-  --oq-quota-value-width: 38px;
-  --oq-meter-fill: AccentColor;
-  --oq-meter-track: color-mix(in srgb, currentColor 10%, transparent);
-  --oq-meter-warn: #ff9500;      /* >= 80% used */
-  --oq-meter-critical: #ff3b30;  /* >= 90% used */
-  --oq-font-title: 600 13px -apple-system, system-ui, sans-serif;
-  --oq-font-section: 600 11px -apple-system, system-ui, sans-serif;
-  --oq-font-metric: 400 11px -apple-system, system-ui, sans-serif;
+  --oq-quota-value-width: 44px;
+  --oq-meter-healthy: #57d67a;
+  --oq-meter-moderate: #f2bd47;  /* >= 50% used */
+  --oq-meter-track: color-mix(in srgb, currentColor 11%, transparent);
+  --oq-meter-warn: #fa9438;      /* >= 80% used */
+  --oq-meter-critical: #fa5e59;  /* >= 90% used */
+  --oq-font-title: 600 15px -apple-system, system-ui, sans-serif;
+  --oq-font-section: 600 10.5px -apple-system, system-ui, sans-serif;
+  --oq-font-metric: 400 11.5px -apple-system, system-ui, sans-serif;
 }
 ```
 
 ```ts
 export const tokens = {
-  popoverWidth: 340,
-  popoverMaxContentHeight: 600,
-  inset: 12,
-  moduleSpacing: 8,
-  moduleRadius: 10,
-  modulePadding: 10,
+  popoverWidth: 360,
+  popoverMaxContentHeight: 620,
+  inset: 14,
+  moduleSpacing: 10,
+  moduleRadius: 14,
+  modulePadding: 12,
   meterHeight: 6,
-  quotaValueWidth: 38,
-  meterFill: "AccentColor",
-  meterTrackOpacity: 0.1,
+  quotaValueWidth: 44,
+  meterTrackOpacity: 0.11,
+  moderateThreshold: 0.5,
   warnThreshold: 0.8,
   criticalThreshold: 0.9,
 } as const;
 ```
 
 ```json
-{"popoverWidth": 340, "popoverMaxContentHeight": 600, "inset": 12, "moduleSpacing": 8,
- "moduleRadius": 10, "modulePadding": 10, "meterHeight": 6, "quotaValueWidth": 38,
- "meterFill": "AccentColor", "meterTrackOpacity": 0.1, "warnThreshold": 0.8, "criticalThreshold": 0.9}
+{"popoverWidth": 360, "popoverMaxContentHeight": 620, "inset": 14, "moduleSpacing": 10,
+ "moduleRadius": 14, "modulePadding": 12, "meterHeight": 6, "quotaValueWidth": 44,
+ "meterTrackOpacity": 0.11, "moderateThreshold": 0.5, "warnThreshold": 0.8, "criticalThreshold": 0.9}
 ```
 
 Swift source of truth: `Tokens` in `Sources/OpenQuota/Components.swift`.

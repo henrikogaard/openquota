@@ -14,6 +14,7 @@ struct OpenQuotaApp: App {
                 .id(language)
         } label: {
             MenuBarLabel(model: model)
+                .id(language)
         }
         .menuBarExtraStyle(.window)
 

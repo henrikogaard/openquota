@@ -75,8 +75,7 @@ struct ClaudeSetupWizard: View {
                     case .finish: finishStep
                     }
                     if let errorText {
-                        Text(errorText).font(.callout).foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
+                        NoticeCallout(icon: "exclamationmark.triangle.fill", text: errorText, tint: .red)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,25 +107,33 @@ struct ClaudeSetupWizard: View {
     // MARK: Step 1
 
     private var chooseStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(L("Which Claude login do you want to track?", "Hvilken Claude-pålogging vil du følge?"))
                 .font(.headline)
-            ForEach(Login.allCases) { option in
-                Button {
-                    login = option
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(systemName: login == option ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(login == option ? Color.accentColor : .secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(option.title)
-                            Text(option.detail).font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 8) {
+                ForEach(Login.allCases) { option in
+                    let isSelected = login == option
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) { login = option }
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(option.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                Text(option.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
                         }
+                        .card(tint: isSelected ? .accentColor : nil, horizontal: 12, vertical: 10)
+                        .contentShape(RoundedRectangle(cornerRadius: Tokens.moduleRadius, style: .continuous))
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             Text(L("Each account is its own connection. Run this setup again for every account you want to see.",
                    "Hver konto er en egen tilkobling. Kjør oppsettet på nytt for hver konto du vil se."))
@@ -155,19 +162,24 @@ struct ClaudeSetupWizard: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8).padding(.vertical, 6)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                .card(horizontal: 10, vertical: 8)
                 .help(command)
             HStack(spacing: 8) {
-                Button(copied ? L("Copied", "Kopiert") : L("Copy", "Kopier")) {
+                Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(command, forType: .string)
                     copied = true
+                } label: {
+                    Label(copied ? L("Copied", "Kopiert") : L("Copy", "Kopier"),
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
                 }
-                Button(L("Open Terminal", "Åpne Terminal")) {
+                .buttonStyle(TidegaugePillButtonStyle(active: copied, compact: true))
+                Button {
                     NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
+                } label: {
+                    Label(L("Open Terminal", "Åpne Terminal"), systemImage: "terminal")
                 }
+                .buttonStyle(TidegaugePillButtonStyle(compact: true))
             }
             numbered(2, signInHint)
             numbered(3, L("When Claude says you're signed in, type /exit. OpenQuota notices by itself.",
@@ -210,12 +222,12 @@ struct ClaudeSetupWizard: View {
         }
         .font(.callout)
         if case .signedIn(let email?) = status, case let same = connectedLabels(signedInAs: email), !same.isEmpty {
-            Label(L("This account is already connected as \(same.joined(separator: ", ")). A second card would show the same numbers. In Terminal, type /logout and sign in with a different account.",
-                    "Denne kontoen er allerede koblet til som \(same.joined(separator: ", ")). Et nytt kort ville vist de samme tallene. Skriv /logout i Terminal og logg inn med en annen konto."),
-                  systemImage: "person.2.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
+            NoticeCallout(
+                icon: "person.2.fill",
+                text: L("This account is already connected as \(same.joined(separator: ", ")). A second card would show the same numbers. In Terminal, type /logout and sign in with a different account.",
+                        "Denne kontoen er allerede koblet til som \(same.joined(separator: ", ")). Et nytt kort ville vist de samme tallene. Skriv /logout i Terminal og logg inn med en annen konto."),
+                tint: .orange
+            )
         }
     }
 

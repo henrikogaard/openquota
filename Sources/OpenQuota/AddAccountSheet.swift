@@ -156,11 +156,12 @@ struct AddAccountSheet: View {
                         self.target = nil
                     }
                 } label: {
-                    Label(L("Back", "Tilbake"), systemImage: "chevron.left").labelStyle(.iconOnly)
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11.5, weight: .semibold))
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
+                .buttonStyle(TidegaugeCircleButtonStyle(size: 28))
                 .keyboardShortcut("[", modifiers: .command)
+                .accessibilityLabel(L("Back", "Tilbake"))
                 Text(title(for: target)).font(.headline)
                 Spacer()
             } else {
@@ -281,15 +282,26 @@ struct AddAccountSheet: View {
     }
 }
 
-/// Quiet tile: a faint fill that brightens on hover and press.
+/// Tidegauge-aligned provider tile: continuous squircle, hairline rim, hover brighten.
 private struct ProviderTileStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let isDark = colorScheme == .dark
+        let shape = RoundedRectangle(cornerRadius: Tokens.moduleRadius, style: .continuous)
+        let fillOpacity: Double = configuration.isPressed
+            ? (isDark ? 0.14 : 0.10)
+            : hovering ? (isDark ? 0.095 : 0.07) : (isDark ? 0.055 : 0.038)
+        let borderOpacity: Double = hovering ? (isDark ? 0.18 : 0.14) : (isDark ? 0.10 : 0.08)
         configuration.label
             .background(
-                .primary.opacity(configuration.isPressed ? 0.14 : hovering ? 0.09 : 0.05),
-                in: .rect(cornerRadius: 12))
+                shape.fill((isDark ? Color.white : Color.black).opacity(fillOpacity))
+            )
+            .overlay {
+                shape.strokeBorder((isDark ? Color.white : Color.black).opacity(borderOpacity), lineWidth: 1)
+            }
+            .contentShape(shape)
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
     }

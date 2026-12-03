@@ -119,6 +119,23 @@ public struct SpendSource: Hashable, Sendable {
     public var key: String { "\(provider.rawValue):\(folder):\(app)" }
 }
 
+public enum SpendReadingWarning: Equatable, Sendable {
+    case pricingUnavailable
+    case catchingUp(pendingFiles: Int)
+    case partial
+    case unpricedEvents(Int)
+    case scanning
+    case noLogs
+
+    /// True when a displayed dollar subtotal may omit some local activity.
+    public var indicatesIncompleteTotal: Bool {
+        switch self {
+        case .catchingUp, .partial, .unpricedEvents: return true
+        case .pricingUnavailable, .scanning, .noLogs: return false
+        }
+    }
+}
+
 public struct SpendSummary: Sendable {
     public var days: [SpendDay] = []
     public var scannedAt: Date?
@@ -135,6 +152,28 @@ public struct SpendSummary: Sendable {
     public var sourceCount = 0
     public var hasLogs = false
     public init() {}
+
+    /// True once a scan completed with bundled pricing and at least one readable log.
+    public var hasReading: Bool {
+        scannedAt != nil && !pricingUnavailable && hasLogs
+    }
+
+    /// True when the period's dollar total can be displayed — either priced usage exists
+    /// or the scan completed cleanly with no unpriced events so `$0.00` is accurate.
+    public func showsDollarTotal(for total: SpendTotal) -> Bool {
+        hasReading && (total.pricedEvents > 0 || (total.unpricedEvents == 0 && !isPartial))
+    }
+
+    /// Highest-priority warning or status qualification for `total`.
+    public func warning(for total: SpendTotal) -> SpendReadingWarning? {
+        if pricingUnavailable { return .pricingUnavailable }
+        if pendingFiles > 0 { return .catchingUp(pendingFiles: pendingFiles) }
+        if isPartial { return .partial }
+        if total.unpricedEvents > 0 { return .unpricedEvents(total.unpricedEvents) }
+        if scannedAt == nil { return .scanning }
+        if !hasLogs { return .noLogs }
+        return nil
+    }
 
     public func total(
         provider: SpendProvider? = nil, period: SpendPeriod, now: Date = Date(),

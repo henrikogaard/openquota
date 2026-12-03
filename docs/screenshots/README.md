@@ -1,11 +1,12 @@
 # README screenshots
 
-- `popover-light.png`: English, light appearance.
-- `popover-dark-nb.png`: Norwegian Bokmål, dark appearance.
+- `popover-light.png`: English, light appearance (2× Retina).
+- `popover-dark-nb.png`: Norwegian Bokmål, dark appearance (2× Retina).
 
-Captured from the native macOS 26 demo app after the footer/glass-container
-fix in `66155ff`. The images are cropped from the verified native captures,
-not mockups. All readings are synthetic; no real accounts or credentials appear.
+Rendered from the native macOS 26 SwiftUI views using synthetic `--demo` data
+after the Tidegauge-aligned UI refresh (semantic health rings, burn-rate pacing,
+capsule period controls, and tactile footer bar). All readings are synthetic; no
+real accounts or credentials appear.
 
 To refresh them, bundle the app using `bash scripts/bundle.sh`, quit any older
 instance, then launch `dist/OpenQuota.app` with `--demo`. Use English/light and
