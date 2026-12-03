@@ -29,8 +29,7 @@ struct SubscriptionConnectForm: View {
                 VStack(alignment: .leading, spacing: 16) {
                     codexSection
                     if let errorText {
-                        Text(errorText).font(.callout).foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
+                        NoticeCallout(icon: "exclamationmark.triangle.fill", text: errorText, tint: .red)
                     }
                 }
                 .padding(20)
@@ -76,11 +75,12 @@ struct SubscriptionConnectForm: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let status = model.codexLoginStatus {
-                Text(status)
-                    .font(.callout)
-                    .foregroundStyle(model.codexLoginBusy ? Color.secondary : .orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                NoticeCallout(
+                    icon: model.codexLoginBusy ? "info.circle" : "exclamationmark.triangle.fill",
+                    text: status,
+                    tint: model.codexLoginBusy ? .secondary : .orange,
+                    selectable: true
+                )
             }
             if model.codexLoginBusy {
                 HStack {
@@ -176,8 +176,7 @@ struct AntigravitySetupForm: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let errorText {
-                        Text(errorText).font(.callout).foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
+                        NoticeCallout(icon: "exclamationmark.triangle.fill", text: errorText, tint: .red)
                     }
                 }
                 .padding(20)

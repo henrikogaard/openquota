@@ -3,13 +3,13 @@ import SwiftUI
 import AppKit
 import OpenQuotaCore
 
-/// Settings in the standard macOS shape: toolbar tabs, with a Mail-style
-/// Accounts pane (list with +/− and the selection's form beside it).
+/// Main OpenQuota window: Tidegauge-aligned Overview dashboard plus Accounts,
+/// History, and General toolbar tabs.
 struct SettingsView: View {
-    enum Tab: Hashable { case accounts, history, general }
+    typealias Tab = AppModel.SettingsTab
 
     var model: AppModel
-    @State private var tab = Tab.accounts
+    @State private var tab = Tab.overview
     @State private var adding = false
     /// Read here so tab titles follow a language change at once; each pane
     /// is re-made (`.id`) for the same reason.
@@ -17,6 +17,19 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $tab) {
+            SwiftUI.Tab(L("Overview", "Oversikt"), systemImage: "square.grid.2x2", value: Tab.overview) {
+                OverviewPane(
+                    model: model,
+                    onAddAccount: {
+                        tab = .accounts
+                        if !model.isDemo { adding = true }
+                    },
+                    onOpenAccounts: { tab = .accounts },
+                    onOpenHistory: { tab = .history }
+                )
+                .settingsPane()
+                .id(language)
+            }
             SwiftUI.Tab(L("Accounts", "Kontoer"), systemImage: "person.crop.circle", value: Tab.accounts) {
                 AccountsPane(model: model, adding: $adding)
                     .settingsPane()
@@ -34,15 +47,21 @@ struct SettingsView: View {
         }
         .background(SettingsWindowSizing())
         .background(SettingsDockPresence())
-        .onAppear(perform: consumeAddRequest)
-        .onChange(of: model.requestsAddAccount) { _, _ in consumeAddRequest() }
+        .onAppear(perform: consumeNavigationRequests)
+        .onChange(of: model.requestsAddAccount) { _, _ in consumeNavigationRequests() }
+        .onChange(of: model.requestedSettingsTab) { _, _ in consumeNavigationRequests() }
     }
 
-    private func consumeAddRequest() {
-        guard model.requestsAddAccount else { return }
-        model.requestsAddAccount = false
-        tab = .accounts
-        if !model.isDemo { adding = true }
+    private func consumeNavigationRequests() {
+        if let requested = model.requestedSettingsTab {
+            model.requestedSettingsTab = nil
+            tab = requested
+        }
+        if model.requestsAddAccount {
+            model.requestsAddAccount = false
+            tab = .accounts
+            if !model.isDemo { adding = true }
+        }
     }
 }
 
@@ -97,7 +116,9 @@ struct SettingsWindowSizing: NSViewRepresentable {
                 forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main
             ) { note in
                 guard let window = note.object as? NSWindow else { return }
-                UserDefaults.standard.set(NSStringFromSize(window.frame.size), forKey: SettingsWindowSizing.sizeKey)
+                MainActor.assumeIsolated {
+                    UserDefaults.standard.set(NSStringFromSize(window.frame.size), forKey: SettingsWindowSizing.sizeKey)
+                }
             }
         }
     }
@@ -113,6 +134,7 @@ extension View {
 }
 
 struct AccountsPane: View {
+    @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
     @Binding var adding: Bool
     @State private var saved: [AccountDescriptor] = []
@@ -148,7 +170,17 @@ struct AccountsPane: View {
 
     private var selected: AccountItem? { items.first { $0.id == selection } }
 
+    private func snapshot(for item: AccountItem) -> UsageSnapshot? {
+        switch item.kind {
+        case .subscription(let connection): model.snapshots.first { $0.account.id == connection.accountID }
+        case .saved(let account): model.snapshots.first { $0.account.id == account.id }
+        default: model.snapshots.first { $0.providerID == item.providerID && $0.account.label == item.title }
+        }
+    }
+
     var body: some View {
+        let sidebarShape = RoundedRectangle(cornerRadius: Tokens.moduleRadius, style: .continuous)
+        let isDark = colorScheme == .dark
         HStack(alignment: .top, spacing: 16) {
             VStack(spacing: 0) {
                 List(selection: $selection) {
@@ -161,6 +193,7 @@ struct AccountsPane: View {
                                         providerID: item.providerID,
                                         name: model.providerName(item.providerID),
                                         title: item.title,
+                                        snapshot: snapshot(for: item),
                                         isExperimental: model.isExperimentalProvider(item.providerID))
                                         .tag(item.id)
                                 }
@@ -170,28 +203,42 @@ struct AccountsPane: View {
                 }
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
-                Divider()
-                HStack(spacing: 0) {
+                CardDivider()
+                HStack(spacing: 6) {
                     Button { adding = true } label: {
-                        Image(systemName: "plus").frame(width: 24, height: 22)
+                        Image(systemName: "plus")
+                            .font(.system(size: 11.5, weight: .semibold))
                     }
+                    .buttonStyle(TidegaugeCircleButtonStyle(size: 26))
                     .disabled(model.isDemo)
                     .help(L("Add Account", "Legg til konto"))
-                    Divider().frame(height: 16)
                     Button { confirmingRemoval = true } label: {
-                        Image(systemName: "minus").frame(width: 24, height: 22)
+                        Image(systemName: "minus")
+                            .font(.system(size: 11.5, weight: .semibold))
                     }
+                    .buttonStyle(TidegaugeCircleButtonStyle(size: 26))
                     .disabled(selected?.isRemovable != true)
                     .help(selected?.hidesInsteadOfRemoving == true
                           ? L("Hide Provider", "Skjul leverandør") : L("Remove Account", "Fjern konto"))
                     Spacer()
                 }
-                .buttonStyle(.borderless)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
-            .background(.background, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-            .frame(width: 220)
+            .background(isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.032), in: sidebarShape)
+            .overlay {
+                sidebarShape.strokeBorder(
+                    LinearGradient(
+                        colors: isDark
+                            ? [Color.white.opacity(0.13), Color.white.opacity(0.055)]
+                            : [Color.black.opacity(0.09), Color.black.opacity(0.045)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            }
+            .frame(width: 248)
 
             Group {
                 if let selected {
@@ -337,34 +384,75 @@ struct AccountItem: Identifiable {
 }
 
 struct AccountListRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     var providerID: String
     var name: String
     var title: String
+    var snapshot: UsageSnapshot?
     var isExperimental = false
 
+    private var lowestFractionUsed: Double? {
+        snapshot?.windows.compactMap(\.fractionUsed).max()
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 9) {
             ProviderGlyph(providerID: providerID, name: name, size: 24)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name).lineLimit(1).help(name)
-                Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .truncationMode(.middle).help(title)
-                if isExperimental { ExperimentalBadge() }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                    .help(name)
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(title)
+                    if isExperimental { ExperimentalBadge() }
+                }
+            }
+            Spacer(minLength: 4)
+            if snapshot?.errorMessage != nil {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+            } else if let fraction = lowestFractionUsed {
+                HStack(spacing: 4) {
+                    Ring(fractionUsed: fraction, lineWidth: 2)
+                        .frame(width: 12, height: 12)
+                    Text("\(Int(((1 - fraction) * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Tokens.healthColor(fractionUsed: fraction, colorScheme: colorScheme))
+                }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }
 
 struct ExperimentalBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         Text(L("Experimental", "Eksperimentell"))
-            .font(.system(size: 9, weight: .medium))
+            .font(.system(size: 9.5, weight: .medium))
             .fixedSize()
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 6.5)
             .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.045), in: Capsule())
+            .background(
+                shape.fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
+            )
+            .overlay {
+                shape.strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
+                    lineWidth: 0.75
+                )
+            }
     }
 }
 
@@ -421,8 +509,61 @@ struct AccountDetail: View {
         }
     }
 
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var heroTint: Color? {
+        guard let worst = snapshot?.windows.compactMap(\.fractionUsed).max() else { return nil }
+        return Tokens.healthColor(fractionUsed: worst, colorScheme: colorScheme)
+    }
+
     var body: some View {
-        Form {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ProviderGlyph(providerID: item.providerID, name: model.providerName(item.providerID), size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(model.providerName(item.providerID))
+                            .font(.system(size: 16, weight: .semibold))
+                        if isExperimental { ExperimentalBadge() }
+                    }
+                    let subtitle = [
+                        item.title == model.providerName(item.providerID) ? nil : item.title,
+                        snapshot?.account.plan.map(Format.planName),
+                        snapshot?.account.email
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    Text(subtitle.isEmpty ? source : subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                if let url = model.dashboardURL(item.providerID) {
+                    Link(destination: url) {
+                        HStack(spacing: 5) {
+                            Text(L("Usage Page", "Bruksside"))
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill((colorScheme == .dark ? Color.white : Color.black).opacity(0.06))
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder((colorScheme == .dark ? Color.white : Color.black).opacity(0.11), lineWidth: 1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .card(tint: heroTint, horizontal: 14, vertical: 12)
+
+            Form {
             Section {
                 LabeledContent(L("Provider", "Leverandør")) {
                     HStack(spacing: 6) {
@@ -641,6 +782,7 @@ struct AccountDetail: View {
             }
         }
         .formStyle(.grouped)
+        }
         .onAppear { label = item.title }
         .sheet(item: $replacingAccount) { account in
             ReplaceCredentialSheet(model: model, account: account) {
@@ -849,23 +991,135 @@ private struct ReplaceCredentialSheet: View {
 }
 
 struct GeneralPane: View {
+    @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
     private let loginItem = LoginItemController.shared
+    private let notifications = NotificationController.shared
     @State private var automaticallyChecks = UpdateController.shared.automaticallyChecks
-    @AppStorage("menuBarShowsPercent") private var menuBarShowsPercent = true
-    @AppStorage("menuBarDisplayStyle") private var storedStyle = ""
-    @AppStorage("menuBarAccountID") private var accountID = ""
-    @AppStorage("menuBarWindowID") private var windowID = ""
+    @AppStorage(MenuBarPreferences.legacyShowsPercentKey) private var menuBarShowsPercent = true
+    @AppStorage(MenuBarPreferences.displayStyleKey) private var storedStyle = ""
+    @AppStorage(MenuBarPreferences.scopeKey) private var storedScope = ""
+    @AppStorage(MenuBarPreferences.multiAccountStrategyKey) private var storedStrategy = ""
+    @AppStorage(MenuBarPreferences.windowFilterKey) private var storedWindowFilter = ""
+    @AppStorage(MenuBarPreferences.showsTodaySpendKey) private var showsTodaySpend = false
+    @AppStorage(MenuBarPreferences.accountIDKey) private var accountID = ""
+    @AppStorage(MenuBarPreferences.windowIDKey) private var windowID = ""
+    @AppStorage(MenuBarPreferences.selectedProvidersKey) private var storedSelectedProviders = ""
+    @AppStorage(MenuBarPreferences.selectedAccountsKey) private var storedSelectedAccounts = ""
+    @AppStorage(PopoverPreferences.compactModeKey) private var popoverCompactMode = false
+    @AppStorage(PopoverPreferences.showPacingKey) private var showQuotaPacing = true
+    @AppStorage(NotificationPreferences.notifyLowKey) private var notifyLowQuota = false
+    @AppStorage(NotificationPreferences.lowThresholdKey) private var notifyLowThreshold = 15
+    @AppStorage(NotificationPreferences.notifyResetKey) private var notifyQuotaReset = false
     @AppStorage(Localized.languageKey) private var language = ""
 
     private var selectedSnapshot: UsageSnapshot? {
         model.snapshots.first { $0.account.id == accountID }
     }
 
+    private var resolvedStyle: MenuBarDisplayStyle {
+        .resolve(storedStyle, legacyShowsPercent: menuBarShowsPercent)
+    }
+
+    private var resolvedScope: MenuBarScope {
+        .resolve(storedScope, legacyAccountID: accountID)
+    }
+
+    private var resolvedStrategy: MenuBarMultiAccountStrategy {
+        .resolve(storedStrategy)
+    }
+
+    private var resolvedWindowFilter: MenuBarWindowFilter {
+        .resolve(storedWindowFilter)
+    }
+
     private var displayStyle: Binding<String> {
         Binding(
-            get: { MenuBarDisplayStyle.resolve(storedStyle, legacyShowsPercent: menuBarShowsPercent).rawValue },
+            get: { resolvedStyle.rawValue },
             set: { storedStyle = $0 })
+    }
+
+    private var windowFilterBinding: Binding<String> {
+        Binding(
+            get: { resolvedWindowFilter.rawValue },
+            set: { storedWindowFilter = $0 })
+    }
+
+    private var scopeBinding: Binding<String> {
+        Binding(
+            get: { resolvedScope.rawValue },
+            set: { newValue in
+                storedScope = newValue
+                guard let nextScope = MenuBarScope(rawValue: newValue) else { return }
+                switch nextScope {
+                case .lowest:
+                    break
+                case .singleAccount:
+                    if accountID.isEmpty, let first = model.snapshots.first {
+                        accountID = first.account.id
+                    }
+                case .allProviders:
+                    break
+                case .selected:
+                    ensureInitialSelection(for: resolvedStrategy)
+                }
+            })
+    }
+
+    private var strategyBinding: Binding<String> {
+        Binding(
+            get: { resolvedStrategy.rawValue },
+            set: { newValue in
+                let oldStrategy = resolvedStrategy
+                storedStrategy = newValue
+                guard let nextStrategy = MenuBarMultiAccountStrategy(rawValue: newValue) else { return }
+                if resolvedScope == .selected, oldStrategy.mergesByProvider != nextStrategy.mergesByProvider {
+                    syncSelectionAcrossStrategyChange(to: nextStrategy)
+                }
+            })
+    }
+
+    private var selectedProviderOrder: [String] {
+        MenuBarSelectionCodec.decode(storedSelectedProviders)
+    }
+
+    private var selectedAccountOrder: [String] {
+        MenuBarSelectionCodec.decode(storedSelectedAccounts)
+    }
+
+    private var selectedProviderSet: Set<String> {
+        Set(selectedProviderOrder)
+    }
+
+    private var selectedAccountSet: Set<String> {
+        Set(selectedAccountOrder)
+    }
+
+    private struct ProviderGroupOption: Identifiable {
+        var key: String
+        var providerID: String
+        var name: String
+        var snapshots: [UsageSnapshot]
+        var id: String { key }
+    }
+
+    private var providerGroups: [ProviderGroupOption] {
+        var order: [String] = []
+        var grouped: [String: [UsageSnapshot]] = [:]
+        for snapshot in model.snapshots {
+            let key = MenuBarReading.canonicalProviderKey(snapshot.providerID)
+            if grouped[key] == nil { order.append(key) }
+            grouped[key, default: []].append(snapshot)
+        }
+        return order.compactMap { key in
+            guard let group = grouped[key], let first = group.first else { return nil }
+            return ProviderGroupOption(
+                key: key,
+                providerID: first.providerID,
+                name: model.providerName(first.providerID),
+                snapshots: group
+            )
+        }
     }
 
     var body: some View {
@@ -882,34 +1136,120 @@ struct GeneralPane: View {
                         Text(style.title).tag(style.rawValue)
                     }
                 }
-                Picker(L("Reading", "Avlesning"), selection: $accountID) {
-                    Text(L("Lowest across all accounts", "Lavest blant alle kontoer")).tag("")
-                    ForEach(model.snapshots, id: \.account.id) { snapshot in
-                        Text(accountTitle(snapshot)).tag(snapshot.account.id)
-                    }
-                    if !accountID.isEmpty && selectedSnapshot == nil {
-                        Text(L("Selected account unavailable", "Valgt konto er utilgjengelig")).tag(accountID)
+                Picker(L("Show", "Vis"), selection: scopeBinding) {
+                    ForEach(MenuBarScope.allCases, id: \.rawValue) { scope in
+                        Text(scope.title).tag(scope.rawValue)
                     }
                 }
-                .onChange(of: accountID) { _, _ in windowID = "" }
-                if !accountID.isEmpty {
-                    Picker(L("Window", "Periode"), selection: $windowID) {
-                        Text(L("Lowest for this account", "Lavest for denne kontoen")).tag("")
-                        ForEach(selectedSnapshot?.windows ?? []) { window in
-                            Text(Localized.windowLabel(window.label)).tag(window.id)
-                        }
-                        if !windowID.isEmpty && selectedSnapshot?.windows.contains(where: { $0.id == windowID }) != true {
-                            Text(L("Selected window unavailable", "Valgt periode er utilgjengelig")).tag(windowID)
+                if resolvedScope != .singleAccount {
+                    Picker(L("Window", "Periode"), selection: windowFilterBinding) {
+                        ForEach(MenuBarWindowFilter.allCases, id: \.rawValue) { filter in
+                            Text(filter.title).tag(filter.rawValue)
                         }
                     }
+                }
+                if resolvedScope == .singleAccount {
+                    Picker(L("Account", "Konto"), selection: $accountID) {
+                        ForEach(model.snapshots, id: \.account.id) { snapshot in
+                            Text(accountTitle(snapshot)).tag(snapshot.account.id)
+                        }
+                        if !accountID.isEmpty && selectedSnapshot == nil {
+                            Text(L("Selected account unavailable", "Valgt konto er utilgjengelig")).tag(accountID)
+                        }
+                    }
+                    .onChange(of: accountID) { _, _ in windowID = "" }
+                    if !accountID.isEmpty {
+                        Picker(L("Window", "Periode"), selection: $windowID) {
+                            Text(L("Lowest for this account", "Lavest for denne kontoen")).tag("")
+                            ForEach(selectedSnapshot?.windows ?? []) { window in
+                                Text(Localized.windowLabel(window.label)).tag(window.id)
+                            }
+                            if !windowID.isEmpty && selectedSnapshot?.windows.contains(where: { $0.id == windowID }) != true {
+                                Text(L("Selected window unavailable", "Valgt periode er utilgjengelig")).tag(windowID)
+                            }
+                        }
+                    }
+                }
+                if resolvedScope == .allProviders || resolvedScope == .selected {
+                    Picker(L("Multiple accounts", "Flere kontoer"), selection: strategyBinding) {
+                        ForEach(MenuBarMultiAccountStrategy.allCases, id: \.rawValue) { strategy in
+                            Text(strategy.title).tag(strategy.rawValue)
+                        }
+                    }
+                    if resolvedStyle == .iconOnly {
+                        HStack(spacing: 8) {
+                            Text(L("Icon-only display hides provider percentages in the menu bar.",
+                                   "Visning med kun ikon skjuler leverandørprosenter i menylinjen."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Button(L("Show provider icons", "Vis leverandørikoner")) {
+                                storedStyle = MenuBarDisplayStyle.stackedIconAndPercentage.rawValue
+                            }
+                            .buttonStyle(TidegaugePillButtonStyle(active: true, compact: true))
+                        }
+                    }
+                }
+                if resolvedScope == .selected {
+                    menuBarSelectionChecklist
+                }
+                Toggle(L("Show today's estimated spend", "Vis dagens estimerte forbruk"), isOn: $showsTodaySpend)
+                    .disabled(!model.spendEnabled)
+                LabeledContent(L("Preview", "Forhåndsvisning")) {
+                    MenuBarLabel(model: model)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                        }
                 }
             } header: {
                 Text(L("Menu Bar", "Menylinje"))
             } footer: {
-                Text(L("Percentages show remaining allowance, not a combined balance. Hover over the menu-bar item for its source. Cached readings are dimmed; missing percentages show —.",
-                       "Prosent viser gjenværende kvote, ikke en samlet saldo. Hold pekeren over menylinjeikonet for å se kilden. Bufrede avlesninger dempes; manglende prosent vises som —."))
+                Text(L("Percentages show remaining allowance. Use ↑/↓ in Selected mode to order items in the tray. When merging multiple accounts per provider, duplicate connections to the same email are counted once. Hover over the menu-bar item for a full breakdown.",
+                       "Prosent viser gjenværende kvote. Bruk ↑/↓ i valgt modus for å endre rekkefølgen i menylinjen. Når flere kontoer per leverandør slås sammen, telles dupliserte tilkoblinger til samme e-post bare én gang. Hold pekeren over menylinjeikonet for full oversikt."))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                Toggle(L("Compact single-card plans list", "Kompakt abonnementsliste i ett kort"), isOn: $popoverCompactMode)
+                Toggle(L("Show burn-rate pacing (“on track” / “empty in …”)", "Vis forbrukstempo («i rute» / «tom om …»)"), isOn: $showQuotaPacing)
+            } header: {
+                Text(L("Popover", "Menypanel"))
+            } footer: {
+                Text(L("Compact mode groups plans into one Tidegauge-style card (click any row to expand). Pacing compares usage against elapsed time for fixed 5h, weekly, and monthly windows.",
+                       "Kompakt visning samler abonnementene i ett Tidegauge-kort (klikk på en rad for å utvide). Tempo sammenligner forbruk mot medgått tid for faste 5t-, ukes- og månedsperioder."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                Toggle(L("Notify when quota is low", "Varsle ved lav kvote"), isOn: $notifyLowQuota)
+                    .disabled(model.isDemo)
+                    .onChange(of: notifyLowQuota) { _, enabled in
+                        if enabled { notifications.requestAuthorizationIfNeeded() }
+                    }
+                if notifyLowQuota {
+                    Picker(L("Threshold", "Grense"), selection: $notifyLowThreshold) {
+                        ForEach(NotificationPreferences.thresholdOptions, id: \.self) { value in
+                            Text(L("\(value)% remaining", "\(value)% igjen")).tag(value)
+                        }
+                    }
+                }
+                Toggle(L("Notify when a low window resets", "Varsle når en lav periode nullstilles"), isOn: $notifyQuotaReset)
+                    .disabled(model.isDemo)
+                    .onChange(of: notifyQuotaReset) { _, enabled in
+                        if enabled { notifications.requestAuthorizationIfNeeded() }
+                    }
+            } header: {
+                Text(L("Notifications", "Varslinger"))
+            } footer: {
+                notificationsFooter
             }
             Section {
                 Toggle(SpendCopy.settingsToggle, isOn: Binding(
@@ -947,10 +1287,36 @@ struct GeneralPane: View {
         }
         .formStyle(.grouped)
         .scrollBounceBehavior(.basedOnSize)
-        .onAppear { loginItem.refresh() }
+        .onAppear {
+            loginItem.refresh()
+            notifications.refreshStatus()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItem.refresh()
+            notifications.refreshStatus()
         }
+    }
+
+    @ViewBuilder private var notificationsFooter: some View {
+        Group {
+            switch notifications.permissionState {
+            case .denied:
+                HStack(spacing: 4) {
+                    Text(L("Notifications are turned off for OpenQuota in System Settings.",
+                           "Varslinger er slått av for OpenQuota i Systeminnstillinger."))
+                    Button(L("Open System Settings", "Åpne Systeminnstillinger")) { notifications.openSystemSettings() }
+                        .buttonStyle(.link)
+                }
+            case .unbundled:
+                Text(L("Local notifications activate when running the bundled OpenQuota.app.",
+                       "Lokale varslinger aktiveres når du kjører den pakkede OpenQuota.app."))
+            default:
+                Text(L("Sends quiet local alerts only when a fresh reading crosses below the threshold or resets back to full.",
+                       "Sender lokale varslinger bare når en fersk måling faller under grensen eller nullstilles tilbake til full."))
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var loginItemFooter: some View {
@@ -970,6 +1336,360 @@ struct GeneralPane: View {
         }
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var menuBarSelectionChecklist: some View {
+        let merges = resolvedStrategy.mergesByProvider
+        let activeCount = merges ? selectedProviderSet.count : selectedAccountSet.count
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(merges
+                     ? L("Providers to show", "Leverandører å vise")
+                     : L("Accounts to show", "Kontoer å vise"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(L("\(activeCount) selected", "\(activeCount) valgt"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                Spacer()
+                Button(L("Select All", "Velg alle")) { selectAllPercentageSources() }
+                    .buttonStyle(TidegaugePillButtonStyle(compact: true))
+                Button(L("Clear", "Fjern alle")) { clearCurrentSelection() }
+                    .buttonStyle(TidegaugePillButtonStyle(compact: true))
+                    .disabled(activeCount == 0)
+            }
+
+            if model.snapshots.isEmpty && activeCount == 0 {
+                Text(L("Add an account to choose what appears in the menu bar.",
+                       "Legg til en konto for å velge hva som vises i menylinjen."))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.vertical, 4)
+            } else if merges {
+                let groupsByKey = Dictionary(uniqueKeysWithValues: providerGroups.map { ($0.key, $0) })
+                let selectedKeys = selectedProviderOrder
+                let unselectedGroups = providerGroups.filter { !selectedProviderSet.contains($0.key) }
+                VStack(spacing: 0) {
+                    ForEach(Array(selectedKeys.enumerated()), id: \.element) { index, key in
+                        if index > 0 { CardDivider() }
+                        if let group = groupsByKey[key] {
+                            providerSelectionRow(
+                                group,
+                                canMoveUp: index > 0,
+                                canMoveDown: index < selectedKeys.count - 1,
+                                onMoveUp: { moveProvider(at: index, by: -1) },
+                                onMoveDown: { moveProvider(at: index, by: 1) }
+                            )
+                        } else {
+                            unavailableSelectionRow(
+                                title: model.providerName(key),
+                                isOn: Binding(
+                                    get: { selectedProviderSet.contains(key) },
+                                    set: { setProviderSelected(key, selected: $0) }
+                                )
+                            )
+                        }
+                    }
+                    ForEach(Array(unselectedGroups.enumerated()), id: \.element.id) { index, group in
+                        if !selectedKeys.isEmpty || index > 0 { CardDivider() }
+                        providerSelectionRow(group, canMoveUp: false, canMoveDown: false, onMoveUp: nil, onMoveDown: nil)
+                    }
+                }
+                .card(horizontal: 10, vertical: 4)
+            } else {
+                let snapshotsByID = Dictionary(uniqueKeysWithValues: model.snapshots.map { ($0.account.id, $0) })
+                let selectedIDs = selectedAccountOrder
+                let unselectedSnapshots = model.snapshots.filter { !selectedAccountSet.contains($0.account.id) }
+                VStack(spacing: 0) {
+                    ForEach(Array(selectedIDs.enumerated()), id: \.element) { index, id in
+                        if index > 0 { CardDivider() }
+                        if let snapshot = snapshotsByID[id] {
+                            accountSelectionRow(
+                                snapshot,
+                                canMoveUp: index > 0,
+                                canMoveDown: index < selectedIDs.count - 1,
+                                onMoveUp: { moveAccount(at: index, by: -1) },
+                                onMoveDown: { moveAccount(at: index, by: 1) }
+                            )
+                        } else {
+                            unavailableSelectionRow(
+                                title: id,
+                                isOn: Binding(
+                                    get: { selectedAccountSet.contains(id) },
+                                    set: { setAccountSelected(id, selected: $0) }
+                                )
+                            )
+                        }
+                    }
+                    ForEach(Array(unselectedSnapshots.enumerated()), id: \.element.account.id) { index, snapshot in
+                        if !selectedIDs.isEmpty || index > 0 { CardDivider() }
+                        accountSelectionRow(snapshot, canMoveUp: false, canMoveDown: false, onMoveUp: nil, onMoveDown: nil)
+                    }
+                }
+                .card(horizontal: 10, vertical: 4)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func providerSelectionRow(
+        _ group: ProviderGroupOption,
+        canMoveUp: Bool,
+        canMoveDown: Bool,
+        onMoveUp: (() -> Void)?,
+        onMoveDown: (() -> Void)?
+    ) -> some View {
+        let previewItem = MenuBarReading.selectItems(
+            from: group.snapshots,
+            scope: .allProviders,
+            strategy: resolvedStrategy,
+            windowFilter: resolvedWindowFilter
+        ).first
+        let isOn = Binding(
+            get: { selectedProviderSet.contains(group.key) },
+            set: { setProviderSelected(group.key, selected: $0) }
+        )
+        return HStack(spacing: 8) {
+            Toggle(isOn: isOn) {
+                HStack(spacing: 8) {
+                    ProviderGlyph(providerID: group.providerID, name: group.name, size: 18)
+                    Text(group.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                    if group.snapshots.count > 1 {
+                        Text(L("\(group.snapshots.count) accounts", "\(group.snapshots.count) kontoer"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer(minLength: 6)
+                }
+            }
+            .toggleStyle(.checkbox)
+            if onMoveUp != nil || onMoveDown != nil {
+                reorderControls(canMoveUp: canMoveUp, canMoveDown: canMoveDown, onMoveUp: onMoveUp, onMoveDown: onMoveDown)
+            }
+            selectionReadingBadge(percentRemaining: previewItem?.percentRemaining, isStale: previewItem?.isStale == true)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func accountSelectionRow(
+        _ snapshot: UsageSnapshot,
+        canMoveUp: Bool,
+        canMoveDown: Bool,
+        onMoveUp: (() -> Void)?,
+        onMoveDown: (() -> Void)?
+    ) -> some View {
+        let reading = MenuBarReading.select(from: [snapshot], windowFilter: resolvedWindowFilter)
+        let isOn = Binding(
+            get: { selectedAccountSet.contains(snapshot.account.id) },
+            set: { setAccountSelected(snapshot.account.id, selected: $0) }
+        )
+        return HStack(spacing: 8) {
+            Toggle(isOn: isOn) {
+                HStack(spacing: 8) {
+                    ProviderGlyph(providerID: snapshot.providerID, name: model.providerName(snapshot.providerID), size: 18)
+                    Text(accountTitle(snapshot))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let email = snapshot.account.email,
+                       email.caseInsensitiveCompare(snapshot.account.label ?? "") != .orderedSame {
+                        Text(email)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 6)
+                }
+            }
+            .toggleStyle(.checkbox)
+            if onMoveUp != nil || onMoveDown != nil {
+                reorderControls(canMoveUp: canMoveUp, canMoveDown: canMoveDown, onMoveUp: onMoveUp, onMoveDown: onMoveDown)
+            }
+            selectionReadingBadge(percentRemaining: reading?.percentRemaining, isStale: snapshot.isStale)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func reorderControls(
+        canMoveUp: Bool,
+        canMoveDown: Bool,
+        onMoveUp: (() -> Void)?,
+        onMoveDown: (() -> Void)?
+    ) -> some View {
+        HStack(spacing: 2) {
+            Button { onMoveUp?() } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(canMoveUp ? .secondary : .quaternary)
+            .disabled(!canMoveUp)
+            .help(L("Move left in menu bar", "Flytt til venstre i menylinjen"))
+
+            Button { onMoveDown?() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(canMoveDown ? .secondary : .quaternary)
+            .disabled(!canMoveDown)
+            .help(L("Move right in menu bar", "Flytt til høyre i menylinjen"))
+        }
+    }
+
+    private func unavailableSelectionRow(title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Text(L("Unavailable", "Utilgjengelig"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private func selectionReadingBadge(percentRemaining: Double?, isStale: Bool) -> some View {
+        if let pct = percentRemaining {
+            let fractionUsed = min(max(1 - pct / 100, 0), 1)
+            HStack(spacing: 5) {
+                Ring(fractionUsed: fractionUsed, lineWidth: 2)
+                    .frame(width: 12, height: 12)
+                Text("\(Int(pct.rounded()))%")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.healthColor(fractionUsed: fractionUsed, colorScheme: colorScheme))
+                    .frame(width: 36, alignment: .trailing)
+            }
+            .opacity(isStale ? 0.65 : 1)
+        } else {
+            Text(L("No %", "Ingen %"))
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .frame(width: 53, alignment: .trailing)
+        }
+    }
+
+    private func moveProvider(at index: Int, by delta: Int) {
+        var list = selectedProviderOrder
+        let target = index + delta
+        guard list.indices.contains(index), list.indices.contains(target) else { return }
+        list.swapAt(index, target)
+        storedSelectedProviders = MenuBarSelectionCodec.encode(list)
+    }
+
+    private func moveAccount(at index: Int, by delta: Int) {
+        var list = selectedAccountOrder
+        let target = index + delta
+        guard list.indices.contains(index), list.indices.contains(target) else { return }
+        list.swapAt(index, target)
+        storedSelectedAccounts = MenuBarSelectionCodec.encode(list)
+    }
+
+    private func setProviderSelected(_ key: String, selected: Bool) {
+        var list = selectedProviderOrder
+        if selected {
+            if !list.contains(key) { list.append(key) }
+        } else {
+            list.removeAll { $0 == key }
+        }
+        storedSelectedProviders = MenuBarSelectionCodec.encode(list)
+    }
+
+    private func setAccountSelected(_ id: String, selected: Bool) {
+        var list = selectedAccountOrder
+        if selected {
+            if !list.contains(id) { list.append(id) }
+        } else {
+            list.removeAll { $0 == id }
+        }
+        storedSelectedAccounts = MenuBarSelectionCodec.encode(list)
+    }
+
+    private func selectAllPercentageSources() {
+        if resolvedStrategy.mergesByProvider {
+            let keys = providerGroups
+                .filter { $0.snapshots.contains { MenuBarReading.select(from: [$0], windowFilter: resolvedWindowFilter) != nil } }
+                .map(\.key)
+            storedSelectedProviders = MenuBarSelectionCodec.encode(keys)
+        } else {
+            let ids = model.snapshots
+                .filter { MenuBarReading.select(from: [$0], windowFilter: resolvedWindowFilter) != nil }
+                .map(\.account.id)
+            storedSelectedAccounts = MenuBarSelectionCodec.encode(ids)
+        }
+    }
+
+    private func clearCurrentSelection() {
+        if resolvedStrategy.mergesByProvider {
+            storedSelectedProviders = MenuBarSelectionCodec.encode([])
+        } else {
+            storedSelectedAccounts = MenuBarSelectionCodec.encode([])
+        }
+    }
+
+    private func ensureInitialSelection(for strategy: MenuBarMultiAccountStrategy) {
+        if strategy.mergesByProvider {
+            guard selectedProviderOrder.isEmpty else { return }
+            let keys = providerGroups
+                .filter { $0.snapshots.contains { MenuBarReading.select(from: [$0], windowFilter: resolvedWindowFilter) != nil } }
+                .map(\.key)
+            storedSelectedProviders = MenuBarSelectionCodec.encode(keys)
+        } else {
+            guard selectedAccountOrder.isEmpty else { return }
+            let ids = model.snapshots
+                .filter { MenuBarReading.select(from: [$0], windowFilter: resolvedWindowFilter) != nil }
+                .map(\.account.id)
+            storedSelectedAccounts = MenuBarSelectionCodec.encode(ids)
+        }
+    }
+
+    private func syncSelectionAcrossStrategyChange(to next: MenuBarMultiAccountStrategy) {
+        if next.mergesByProvider {
+            guard selectedProviderOrder.isEmpty else { return }
+            var derived: [String] = []
+            let byID = Dictionary(uniqueKeysWithValues: model.snapshots.map { ($0.account.id, $0) })
+            for id in selectedAccountOrder {
+                guard let snapshot = byID[id] else { continue }
+                let key = MenuBarReading.canonicalProviderKey(snapshot.providerID)
+                if !derived.contains(key) { derived.append(key) }
+            }
+            if derived.isEmpty {
+                ensureInitialSelection(for: next)
+            } else {
+                storedSelectedProviders = MenuBarSelectionCodec.encode(derived)
+            }
+        } else {
+            guard selectedAccountOrder.isEmpty else { return }
+            var derived: [String] = []
+            for key in selectedProviderOrder {
+                let matching = model.snapshots.filter {
+                    MenuBarReading.canonicalProviderKey($0.providerID) == key
+                        && MenuBarReading.select(from: [$0], windowFilter: resolvedWindowFilter) != nil
+                }
+                for snapshot in matching where !derived.contains(snapshot.account.id) {
+                    derived.append(snapshot.account.id)
+                }
+            }
+            if derived.isEmpty {
+                ensureInitialSelection(for: next)
+            } else {
+                storedSelectedAccounts = MenuBarSelectionCodec.encode(derived)
+            }
+        }
     }
 
     private func accountTitle(_ snapshot: UsageSnapshot) -> String {

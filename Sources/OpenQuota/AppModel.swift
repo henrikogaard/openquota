@@ -18,9 +18,13 @@ final class AppModel {
     private(set) var hiddenProviderNames: [String: String] = [:]
     private(set) var codexLoginStatus: String?
     private(set) var codexLoginBusy = false
+    enum SettingsTab: Hashable { case overview, accounts, history, general }
+
     let isDemo: Bool
     /// Set by the popover so Settings opens straight into the Add Account sheet.
     var requestsAddAccount = false
+    /// Set by the popover so Settings switches directly to a requested tab.
+    var requestedSettingsTab: SettingsTab?
     private(set) var spendEnabled = UserDefaults.standard.bool(forKey: "localSpendEnabled")
     private(set) var spend = SpendSummary()
     private(set) var spendScanning = false
@@ -116,6 +120,9 @@ final class AppModel {
         refreshing = state.isRefreshing
         guard snapshots != updated else { return }
         snapshots = updated
+        if !isDemo {
+            NotificationController.shared.evaluate(snapshots: updated, providerName: providerName(_:))
+        }
         do { try cache.save(state.snapshots) }
         catch { statusMessage = L("Couldn't save usage cache: \(error.localizedDescription)", "Kunne ikke lagre bruksbufferen: \(error.localizedDescription)") }
     }

@@ -14,12 +14,9 @@ struct FootprintView: View {
 
     var body: some View {
         let footprint = history.footprint(range)
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             headline(footprint)
             tiles(footprint)
-            Text(comparisons(footprint.energyWh.mid))
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             chart
             models
             Text(Self.assumptions)
@@ -29,112 +26,145 @@ struct FootprintView: View {
     }
 
     private func headline(_ footprint: Footprint) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("≈ " + Self.energy(footprint.energyWh.mid))
-                .font(.system(size: 28, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-            Text(L("Estimate, not measured", "Anslag, ikke målt"))
-                .font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Picker(L("Power grid", "Strømnett"), selection: $gridID) {
-                ForEach(FootprintGrid.presets) { grid in
-                    Text("\(Self.gridName(grid.id)) (\(Int(grid.gramsPerKWh)) g/kWh)").tag(grid.id)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center) {
+                Text(L("Estimated Footprint", "Anslått fotavtrykk"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.green)
+                Spacer()
+                Picker(L("Power grid", "Strømnett"), selection: $gridID) {
+                    ForEach(FootprintGrid.presets) { grid in
+                        Text("\(Self.gridName(grid.id)) (\(Int(grid.gramsPerKWh)) g/kWh)").tag(grid.id)
+                    }
                 }
+                .fixedSize()
             }
-            .fixedSize()
+            HStack(alignment: .firstTextBaseline) {
+                Text("≈ " + Self.energy(footprint.energyWh.mid))
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Spacer()
+                Text(L("Estimate, not measured", "Anslag, ikke målt"))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            CardDivider()
+            Text(comparisons(footprint.energyWh.mid))
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .card(tint: .green, horizontal: 16, vertical: 14)
     }
 
     private func tiles(_ footprint: Footprint) -> some View {
         let co2 = footprint.co2Grams(grid)
         let water = footprint.waterML()
-        return Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 4) {
-            GridRow {
-                tile(L("Electricity", "Strøm"), "≈ " + Self.energy(footprint.energyWh.mid),
-                     Self.rangeText(footprint.energyWh, Self.energy))
-                tile("CO₂e", "≈ " + Self.mass(co2.mid), Self.rangeText(co2, Self.mass))
-                tile(L("Cooling water", "Kjølevann"), "≈ " + Self.volume(water.mid),
-                     Self.rangeText(water, Self.volume))
-                tile(L("Saved by caching", "Spart med hurtigbuffer"), "≈ " + Self.energy(footprint.cacheSavedWh),
-                     L("\(Self.percent(footprint.cacheSavedShare)) less, assumed", "\(Self.percent(footprint.cacheSavedShare)) mindre, antatt"))
-            }
+        return HStack(spacing: 10) {
+            tile(L("Electricity", "Strøm"), "≈ " + Self.energy(footprint.energyWh.mid),
+                 Self.rangeText(footprint.energyWh, Self.energy), tint: .orange)
+            tile("CO₂e", "≈ " + Self.mass(co2.mid), Self.rangeText(co2, Self.mass), tint: .purple)
+            tile(L("Cooling water", "Kjølevann"), "≈ " + Self.volume(water.mid),
+                 Self.rangeText(water, Self.volume), tint: .blue)
+            tile(L("Saved by caching", "Spart med hurtigbuffer"), "≈ " + Self.energy(footprint.cacheSavedWh),
+                 L("\(Self.percent(footprint.cacheSavedShare)) less, assumed", "\(Self.percent(footprint.cacheSavedShare)) mindre, antatt"), tint: .green)
         }
     }
 
-    private func tile(_ title: String, _ value: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.medium)).monospacedDigit()
-            Text(detail).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+    private func tile(_ title: String, _ value: String, _ detail: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(value)
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(detail)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(tint: tint, horizontal: 12, vertical: 10)
         .accessibilityElement(children: .combine)
     }
 
     private var chart: some View {
         let buckets = history.footprintBuckets(range)
-        return Chart(buckets) { bucket in
-            BarMark(
-                x: .value(L("Date", "Dato"), bucket.start, unit: range.granularity),
-                y: .value("kWh", bucket.footprint.energyWh.mid / 1000))
-            .foregroundStyle(Color.accentColor)
-        }
-        .chartXAxis {
-            if range == .today || range == .yesterday {
-                AxisMarks(values: .stride(by: .day)) {
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                }
-            } else {
-                AxisMarks(values: .automatic(desiredCount: 7))
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: L("Estimated electricity over time", "Anslått strømforbruk over tid"))
+            Chart(buckets) { bucket in
+                BarMark(
+                    x: .value(L("Date", "Dato"), bucket.start, unit: range.granularity),
+                    y: .value("kWh", bucket.footprint.energyWh.mid / 1000))
+                .foregroundStyle(Color.green.gradient)
+                .cornerRadius(4)
             }
-        }
-        .chartYAxis {
-            AxisMarks { mark in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let number = mark.as(Double.self) { Text(Self.energy(number * 1000)) }
+            .chartXAxis {
+                if range == .today || range == .yesterday {
+                    AxisMarks(values: .stride(by: .day)) {
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                            .foregroundStyle(.primary.opacity(0.12))
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                    }
+                } else {
+                    AxisMarks(values: .automatic(desiredCount: 7))
                 }
             }
+            .chartYAxis {
+                AxisMarks { mark in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                        .foregroundStyle(.primary.opacity(0.12))
+                    AxisValueLabel {
+                        if let number = mark.as(Double.self) { Text(Self.energy(number * 1000)) }
+                    }
+                }
+            }
+            .frame(height: 145)
         }
-        .frame(height: 130)
+        .card(horizontal: 16, vertical: 14)
         .accessibilityLabel(L("Estimated electricity over time", "Anslått strømforbruk over tid"))
     }
 
-    private var models: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(L("By model", "Per modell")).font(.headline)
-            Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 4) {
-                GridRow {
-                    Text(L("Model", "Modell")).gridColumnAlignment(.leading)
-                    Text(L("Size", "Størrelse")).gridColumnAlignment(.leading)
-                    Text(L("Requests", "Forespørsler"))
-                    Text(L("New input", "Ny inndata"))
-                    Text(L("Cache read", "Lest fra buffer"))
-                    Text(L("Output", "Utdata"))
-                    Text(L("Electricity", "Strøm"))
-                    Text(L("Range", "Intervall"))
-                }
-                .font(.caption).foregroundStyle(.secondary)
-                ForEach(history.footprintModels(range)) { row in
+    @ViewBuilder private var models: some View {
+        let rows = history.footprintModels(range)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: L("By model", "Per modell"))
+                Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 6) {
                     GridRow {
-                        HStack(spacing: 6) {
-                            Circle().fill(HistoryPane.color(row.provider)).frame(width: 6, height: 6)
-                            Text(row.model.isEmpty ? L("Unknown", "Ukjent") : row.model)
-                                .lineLimit(1).truncationMode(.middle)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(Self.className(row.modelClass)).foregroundStyle(.secondary)
-                        Text(Self.compact(row.footprint.requests))
-                        Text(Self.compact(row.footprint.newInputTokens))
-                        Text(Self.compact(row.footprint.cacheReadTokens))
-                        Text(Self.compact(row.footprint.outputTokens))
-                        Text("≈ " + Self.energy(row.footprint.energyWh.mid))
-                        Text(Self.rangeText(row.footprint.energyWh, Self.energy)).foregroundStyle(.secondary)
+                        Text(L("Model", "Modell")).gridColumnAlignment(.leading)
+                        Text(L("Size", "Størrelse")).gridColumnAlignment(.leading)
+                        Text(L("Requests", "Forespørsler"))
+                        Text(L("New input", "Ny inndata"))
+                        Text(L("Cache read", "Lest fra buffer"))
+                        Text(L("Output", "Utdata"))
+                        Text(L("Electricity", "Strøm"))
+                        Text(L("Range", "Intervall"))
                     }
-                    .font(.callout).monospacedDigit()
+                    .font(.caption).foregroundStyle(.secondary)
+                    ForEach(rows) { row in
+                        GridRow {
+                            HStack(spacing: 6) {
+                                Circle().fill(HistoryPane.color(row.provider)).frame(width: 6, height: 6)
+                                Text(row.model.isEmpty ? L("Unknown", "Ukjent") : row.model)
+                                    .fontWeight(.medium)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(Self.className(row.modelClass)).foregroundStyle(.secondary)
+                            Text(Self.compact(row.footprint.requests))
+                            Text(Self.compact(row.footprint.newInputTokens))
+                            Text(Self.compact(row.footprint.cacheReadTokens))
+                            Text(Self.compact(row.footprint.outputTokens))
+                            Text("≈ " + Self.energy(row.footprint.energyWh.mid)).fontWeight(.medium)
+                            Text(Self.rangeText(row.footprint.energyWh, Self.energy)).foregroundStyle(.secondary)
+                        }
+                        .font(.system(size: 12)).monospacedDigit()
+                    }
                 }
             }
+            .card(horizontal: 16, vertical: 14)
         }
     }
 

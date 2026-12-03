@@ -51,9 +51,11 @@ struct OpenRouterAccountReadings: View {
                 MetricLine(label: L("Account balance", "Kontosaldo"),
                            value: openRouterAmount(balance), detail: nil)
                 if OpenRouterDetails.isLowBalance(balance, threshold: storedThreshold) {
-                    Label(L("Low account balance", "Lav kontosaldo"), systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11)).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    NoticeCallout(
+                        icon: "exclamationmark.triangle.fill",
+                        text: L("Low account balance", "Lav kontosaldo"),
+                        tint: .orange
+                    )
                 }
             }
             if showsPeriodSpend {
@@ -76,9 +78,7 @@ struct OpenRouterAccountReadings: View {
     }
 
     private func issueLabel(_ message: String) -> some View {
-        Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.system(size: 11)).foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
+        NoticeCallout(icon: "exclamationmark.triangle.fill", text: message, tint: .orange)
     }
 }
 

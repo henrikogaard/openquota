@@ -3,12 +3,16 @@ import SwiftUI
 import AppKit
 import OpenQuotaCore
 
-/// The popover: a title, the spend tile, then one flat card per provider with
-/// every usage window on its own line: ring, label, reset and what's left.
+/// The popover: a title, Tidegauge-style spend controls and hero tile, then one
+/// elevated flat card per provider with semantic health rings and a tactile footer bar.
 struct PopoverView: View {
     var model: AppModel
+    var maxHeightOverride: CGFloat? = nil
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(PopoverPreferences.compactModeKey) private var compactMode = false
     @State private var contentHeight: CGFloat = 240
+    @State private var expandedAccountIDs: Set<String> = []
 
     /// Grouped by display name so one product (e.g. OpenCode Go from a local
     /// file and from pasted keys) reads as a single section.
@@ -28,25 +32,34 @@ struct PopoverView: View {
         VStack(spacing: Tokens.moduleSpacing) {
             header
             if model.snapshots.isEmpty {
-                SpendPanel(model: model)
+                SpendPanel(model: model, onOpenHistory: { showSettings(tab: .history) })
                 emptyState
             } else {
                 ScrollView {
                     VStack(spacing: Tokens.moduleSpacing) {
-                        SpendPanel(model: model)
+                        SpendPanel(model: model, onOpenHistory: { showSettings(tab: .history) })
                         SectionHeader(title: L("Plans", "Abonnementer"))
-                        ForEach(groups, id: \.providerID) { group in
-                            ProviderSection(
+                        if compactMode {
+                            CompactPlansCard(
                                 model: model,
-                                providerID: group.providerID,
-                                name: model.providerName(group.providerID),
-                                dashboardURL: model.dashboardURL(group.providerID),
-                                snapshots: group.snapshots,
-                                isExperimental: group.snapshots.contains {
-                                    model.isExperimentalProvider($0.providerID)
-                                })
+                                groups: groups,
+                                expandedAccountIDs: $expandedAccountIDs
+                            )
+                        } else {
+                            ForEach(groups, id: \.providerID) { group in
+                                ProviderSection(
+                                    model: model,
+                                    providerID: group.providerID,
+                                    name: model.providerName(group.providerID),
+                                    dashboardURL: model.dashboardURL(group.providerID),
+                                    snapshots: group.snapshots,
+                                    isExperimental: group.snapshots.contains {
+                                        model.isExperimentalProvider($0.providerID)
+                                    })
+                            }
                         }
                     }
+                    .padding(.vertical, 1)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 .scrollIndicators(.never)
@@ -58,11 +71,7 @@ struct PopoverView: View {
                 .clipped()
             }
             if let status = model.statusMessage {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
+                NoticeCallout(icon: "info.circle", text: status, tint: .secondary)
             }
             footer
         }
@@ -72,11 +81,13 @@ struct PopoverView: View {
 
     /// Grow with the screen so scrolling is rare; never below the token.
     private var maxContentHeight: CGFloat {
+        if let maxHeightOverride { return maxHeightOverride }
         let screen = NSScreen.main?.visibleFrame.height ?? Tokens.popoverMaxContentHeight
         return max(Tokens.popoverMaxContentHeight, screen - 140)
     }
 
-    private func showSettings(addingAccount: Bool = false) {
+    private func showSettings(tab: AppModel.SettingsTab? = nil, addingAccount: Bool = false) {
+        model.requestedSettingsTab = tab
         model.requestsAddAccount = addingAccount
         openSettings()
         NSApp.activate()
@@ -87,62 +98,122 @@ struct PopoverView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("OpenQuota").font(.system(size: 14, weight: .semibold))
+        HStack(alignment: .center, spacing: 6) {
+            Text("OpenQuota")
+                .font(.system(size: 15, weight: .semibold))
             Spacer()
             if !model.snapshots.isEmpty {
                 let count = model.snapshots.count
                 Text(count == 1 ? L("1 account", "1 konto") : L("\(count) accounts", "\(count) kontoer"))
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        compactMode.toggle()
+                        if !compactMode { expandedAccountIDs.removeAll() }
+                    }
+                } label: {
+                    Image(systemName: compactMode ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
+                        .font(.system(size: 11, weight: .medium))
+                        .modifier(InlineIconHover())
+                }
+                .buttonStyle(.plain)
+                .help(compactMode
+                      ? L("Switch to detailed cards", "Bytt til detaljerte kort")
+                      : L("Switch to compact Tidegauge list", "Bytt til kompakt Tidegauge-liste"))
+                .accessibilityLabel(compactMode
+                                    ? L("Detailed view", "Detaljert visning")
+                                    : L("Compact view", "Kompakt visning"))
             }
         }
         .padding(.horizontal, 4)
         .padding(.top, 2)
     }
 
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Group {
-                if model.isDemo {
-                    Text(L("Demo Data", "Demodata"))
-                } else if model.refreshing {
-                    Text(L("Refreshing…", "Oppdaterer…"))
-                } else if let lastUpdated {
-                    Text(L("Updated", "Oppdatert") + " " + lastUpdated.formatted(.relative(presentation: .named).locale(Localized.appLocale)))
-                }
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .padding(.leading, 4)
-            Spacer()
-            Button { model.refreshNow() } label: {
-                Label(L("Refresh", "Oppdater"), systemImage: "arrow.clockwise")
-                    .symbolEffect(.rotate, isActive: model.refreshing)
-            }
-            .keyboardShortcut("r")
-            .disabled(model.refreshing || model.isDemo)
-            .help(L("Refresh", "Oppdater"))
-            Menu {
-                Button(L("Add Account…", "Legg til konto…")) { showSettings(addingAccount: true) }
-                    .disabled(model.isDemo)
-                Button(L("Settings…", "Innstillinger…")) { showSettings() }
-                    .keyboardShortcut(",")
-                Button(L("Check for Updates…", "Se etter oppdateringer…")) { UpdateController.shared.checkForUpdates() }
-                    .disabled(!UpdateController.shared.canCheckForUpdates)
-                Divider()
-                Button(L("Quit OpenQuota", "Avslutt OpenQuota")) { NSApp.terminate(nil) }
-                    .keyboardShortcut("q")
-            } label: {
-                Label(L("Options", "Valg"), systemImage: "ellipsis")
-            }
-            .menuIndicator(.hidden)
-            .fixedSize()
+    private var freshnessText: String? {
+        if model.isDemo { return L("Demo Data", "Demodata") }
+        if model.refreshing { return L("Refreshing…", "Oppdaterer…") }
+        if let lastUpdated {
+            return L("Updated", "Oppdatert") + " " + lastUpdated.formatted(.relative(presentation: .named).locale(Localized.appLocale))
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .padding(.trailing, 4)
+        return nil
+    }
+
+    private var footer: some View {
+        VStack(spacing: 8) {
+            if let freshnessText {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(model.isDemo
+                              ? Color.secondary.opacity(0.6)
+                              : model.refreshing
+                              ? Tokens.healthColor(fractionUsed: 0.6, colorScheme: colorScheme)
+                              : Tokens.healthColor(fractionUsed: 0.1, colorScheme: colorScheme))
+                        .frame(width: 5, height: 5)
+                    Text(freshnessText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                }
+                .padding(.horizontal, 4)
+            }
+            HStack(spacing: 7) {
+                Button { showSettings(tab: .overview) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(L("Open OpenQuota", "Åpne OpenQuota"))
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(TidegaugePillButtonStyle())
+                .help(L("Open OpenQuota window", "Åpne OpenQuota-vinduet"))
+
+                Spacer(minLength: 4)
+
+                Button { showSettings(tab: .accounts, addingAccount: true) } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(TidegaugeCircleButtonStyle())
+                .disabled(model.isDemo)
+                .help(L("Add Account…", "Legg til konto…"))
+                .accessibilityLabel(L("Add Account", "Legg til konto"))
+
+                Button { model.refreshNow() } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .symbolEffect(.rotate, isActive: model.refreshing)
+                }
+                .buttonStyle(TidegaugeCircleButtonStyle())
+                .keyboardShortcut("r")
+                .disabled(model.refreshing || model.isDemo)
+                .help(L("Refresh", "Oppdater"))
+                .accessibilityLabel(L("Refresh", "Oppdater"))
+
+                Button { showSettings(tab: .general) } label: {
+                    Image(systemName: "gearshape")
+                }
+                .buttonStyle(TidegaugeCircleButtonStyle())
+                .keyboardShortcut(",")
+                .help(L("Settings…", "Innstillinger…"))
+                .accessibilityLabel(L("Settings", "Innstillinger"))
+                .contextMenu {
+                    Button(L("Check for Updates…", "Se etter oppdateringer…")) {
+                        UpdateController.shared.checkForUpdates()
+                    }
+                    .disabled(!UpdateController.shared.canCheckForUpdates)
+                }
+
+                Button { NSApp.terminate(nil) } label: {
+                    Image(systemName: "power")
+                }
+                .buttonStyle(TidegaugeCircleButtonStyle())
+                .keyboardShortcut("q")
+                .help(L("Quit OpenQuota", "Avslutt OpenQuota"))
+                .accessibilityLabel(L("Quit OpenQuota", "Avslutt OpenQuota"))
+            }
+        }
+        .padding(.top, 2)
     }
 
     private var emptyState: some View {
@@ -158,12 +229,12 @@ struct PopoverView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 240)
-            Button(L("Add Account…", "Legg til konto…")) { showSettings(addingAccount: true) }
-                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: 250)
+            Button(L("Add Account…", "Legg til konto…")) { showSettings(tab: .accounts, addingAccount: true) }
+                .buttonStyle(TidegaugePillButtonStyle(active: true))
                 .padding(.top, 4)
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 16)
         .frame(maxWidth: .infinity)
         .card()
     }
@@ -181,7 +252,7 @@ struct ProviderSection: View {
 
     private var single: UsageSnapshot? { snapshots.count == 1 ? snapshots[0] : nil }
 
-    /// For a single account, show its label and plan beneath the provider name.
+    /// For a single account, show its label and plan beside the provider name.
     private var subtitle: String? {
         guard let single else { return nil }
         let label = single.account.label.flatMap { $0 == name ? nil : $0 }
@@ -190,17 +261,18 @@ struct ProviderSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ProviderGlyph(providerID: providerID, name: name, size: 18)
-                Text(name).font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                ProviderGlyph(providerID: providerID, name: name, size: 20)
+                Text(name)
+                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize()
                 if isExperimental { ExperimentalBadge() }
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(subtitle)
@@ -212,29 +284,28 @@ struct ProviderSection: View {
                         model.openAntigravityTerminal()
                     } label: {
                         Image(systemName: "terminal")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 18, height: 18)
-                            .contentShape(.rect)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .modifier(InlineIconHover())
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.tertiary)
+                    .buttonStyle(.plain)
                     .help(L("Open agy in Terminal to refresh quota", "Åpne agy i Terminal for å oppdatere kvote"))
                     .accessibilityLabel(L("Open agy in Terminal", "Åpne agy i Terminal"))
                 }
                 if let dashboardURL {
                     Link(destination: dashboardURL) {
                         Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 18, height: 18)
-                            .contentShape(.rect)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .modifier(InlineIconHover())
                     }
-                    .foregroundStyle(.tertiary)
                     .help(L("Open Usage Page", "Åpne bruksside"))
                     .accessibilityLabel(L("Open \(name) Usage Page", "Åpne bruksside for \(name)"))
                 }
             }
             ForEach(Array(snapshots.enumerated()), id: \.element.account.id) { index, snapshot in
-                if index > 0 { Divider().opacity(0.5) }
+                if index > 0 {
+                    CardDivider()
+                        .padding(.vertical, 1)
+                }
                 let antigravityConnection = snapshot.providerID == "antigravity"
                     ? model.subscriptionConnections.first { $0.accountID == snapshot.account.id }
                     : nil
@@ -254,7 +325,7 @@ struct ProviderSection: View {
                         : nil)
             }
         }
-        .card()
+        .card(horizontal: 13, vertical: 11)
     }
 
 }
@@ -302,19 +373,25 @@ struct AccountUsage: View {
             if showsHeader {
                 HStack(spacing: 6) {
                     Text(snapshot.account.label ?? L("Default", "Standard"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let plan = snapshot.account.plan {
-                        Text(Format.planName(plan)).font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(Format.planName(plan))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
                     if let email = snapshot.account.email {
-                        Text(email).font(.system(size: 11)).foregroundStyle(.tertiary)
-                            .lineLimit(1).truncationMode(.middle).help(email)
+                        Text(email)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(email)
                     }
                     Spacer(minLength: 0)
                 }
-                .foregroundStyle(.secondary)
             }
             ForEach(snapshot.windows) { window in
                 if snapshot.providerID == "openrouter", window.kind == .credits {
@@ -329,8 +406,10 @@ struct AccountUsage: View {
                 SameAccountWarning(labels: sameAccountLabels, compact: true)
             }
             if snapshot.providerID == "openrouter" {
+                if !snapshot.windows.isEmpty { CardDivider().padding(.vertical, 1) }
                 OpenRouterAccountReadings(snapshot: snapshot)
             } else if let balance {
+                if !snapshot.windows.isEmpty { CardDivider().padding(.vertical, 1) }
                 MetricLine(
                     label: L("Balance", "Saldo"),
                     value: balance, detail: nil)
@@ -358,15 +437,19 @@ struct AccountUsage: View {
                 }
             }
             if let error = snapshot.errorMessage {
-                Label(providerError(error, providerID: snapshot.providerID), systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                NoticeCallout(
+                    icon: "exclamationmark.triangle.fill",
+                    text: providerError(error, providerID: snapshot.providerID),
+                    tint: .orange,
+                    selectable: true
+                )
             }
             // Fresh readings say nothing extra; the footer has the time.
             if snapshot.isStale || snapshot.errorMessage != nil, let lastSuccessfulAt = snapshot.lastSuccessfulAt {
-                HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
                     Text(
                         (snapshot.isStale
                             ? L("Saved reading · last successful", "Lagret måling · sist vellykket")
@@ -397,7 +480,272 @@ struct AccountUsage: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .opacity(snapshot.isStale && snapshot.errorMessage == nil ? 0.75 : 1)
+        .opacity(snapshot.isStale && snapshot.errorMessage == nil ? 0.72 : 1)
+    }
+}
+
+/// Tidegauge-style single unified Plans card: one crisp row per account with semantic
+/// health ring, pace/reset status, and percentage. Click any row to expand full details inline.
+struct CompactPlansCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(PopoverPreferences.showPacingKey) private var showPacing = true
+    var model: AppModel
+    var groups: [(providerID: String, snapshots: [UsageSnapshot])]
+    @Binding var expandedAccountIDs: Set<String>
+
+    private struct RowItem: Identifiable {
+        var snapshot: UsageSnapshot
+        var providerName: String
+        var dashboardURL: URL?
+        var siblingSnapshots: [UsageSnapshot]
+        var isMultiAccount: Bool
+        var id: String { snapshot.account.id }
+    }
+
+    private var rows: [RowItem] {
+        groups.flatMap { group in
+            let name = model.providerName(group.providerID)
+            let url = model.dashboardURL(group.providerID)
+            let multi = group.snapshots.count > 1
+            return group.snapshots.map {
+                RowItem(
+                    snapshot: $0,
+                    providerName: name,
+                    dashboardURL: url,
+                    siblingSnapshots: group.snapshots,
+                    isMultiAccount: multi
+                )
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 {
+                    CardDivider()
+                        .padding(.vertical, 3)
+                }
+                CompactPlanRow(
+                    model: model,
+                    snapshot: row.snapshot,
+                    providerName: row.providerName,
+                    dashboardURL: row.dashboardURL,
+                    siblingSnapshots: row.siblingSnapshots,
+                    isMultiAccount: row.isMultiAccount,
+                    showPacing: showPacing,
+                    isExpanded: expandedAccountIDs.contains(row.id),
+                    onToggle: {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            if expandedAccountIDs.contains(row.id) {
+                                expandedAccountIDs.remove(row.id)
+                            } else {
+                                expandedAccountIDs.insert(row.id)
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        .card(horizontal: 13, vertical: 9)
+    }
+}
+
+private struct CompactPlanRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var model: AppModel
+    var snapshot: UsageSnapshot
+    var providerName: String
+    var dashboardURL: URL?
+    var siblingSnapshots: [UsageSnapshot]
+    var isMultiAccount: Bool
+    var showPacing: Bool
+    var isExpanded: Bool
+    var onToggle: () -> Void
+    @State private var hovered = false
+
+    private var primaryReading: MenuBarReading? {
+        MenuBarReading.select(from: [snapshot])
+    }
+
+    private var primaryPace: QuotaPace? {
+        guard showPacing, let window = primaryReading?.window else { return nil }
+        return QuotaPace.evaluate(window: window)
+    }
+
+    private var shortName: String {
+        let base: String = switch snapshot.providerID {
+        case "claude": "Claude"
+        case "codex": "Codex"
+        case "opencode", "opencode-go": "OpenCode Go"
+        case "opencode-console": "OpenCode"
+        default: providerName
+        }
+        if isMultiAccount,
+           let label = snapshot.account.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !label.isEmpty,
+           label.caseInsensitiveCompare(base) != .orderedSame,
+           label.caseInsensitiveCompare(providerName) != .orderedSame {
+            return "\(base) · \(label)"
+        }
+        return base
+    }
+
+    private var balanceText: String? {
+        guard let credits = snapshot.creditsRemaining else { return nil }
+        if snapshot.providerID == "opencode-console" || snapshot.providerID == "openrouter" {
+            return credits.formatted(.currency(code: "USD").precision(.fractionLength(2)))
+        }
+        return Format.amount(credits, unit: snapshot.creditsUnit)
+    }
+
+    private var statusText: (text: String, tint: Color?)? {
+        if snapshot.errorMessage != nil {
+            return (L("Sign-in / error", "Feil"), .orange)
+        }
+        guard let reading = primaryReading else {
+            if balanceText != nil {
+                return (L("Balance", "Saldo"), nil)
+            }
+            return (L("Awaiting", "Venter"), nil)
+        }
+        switch primaryPace {
+        case .runsOutBeforeReset(let eta):
+            let short = Format.countdown(seconds: eta)
+            let health = Tokens.healthColor(fractionUsed: reading.window.fractionUsed ?? 0, pace: primaryPace, colorScheme: colorScheme)
+            return (L("empty in \(short)", "tom om \(short)"), health)
+        case .onTrack:
+            return (L("on track", "i rute"), nil)
+        case .depleted:
+            let health = Tokens.healthColor(fractionUsed: 1, pace: .depleted, colorScheme: colorScheme)
+            return (L("depleted", "oppbrukt"), health)
+        case nil:
+            if let reset = Format.reset(reading.window) {
+                let text = reset == Format.resetting ? L("now", "nå") : (Format.resetDay(reading.window).map { "\(reset) · \($0)" } ?? reset)
+                let fraction = reading.window.fractionUsed ?? 0
+                let tint = fraction >= Tokens.warnThreshold ? Tokens.healthColor(fractionUsed: fraction, colorScheme: colorScheme) : nil
+                return (text, tint)
+            }
+            return (Localized.windowLabel(reading.window.label), nil)
+        }
+    }
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onToggle) {
+                HStack(spacing: 9) {
+                    leadingIndicator
+                    Text(shortName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    if let status = statusText {
+                        Text(status.text)
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(status.tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    trailingValue
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill((isDark ? Color.white : Color.black).opacity(hovered || isExpanded ? 0.06 : 0))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .opacity(snapshot.isStale && snapshot.errorMessage == nil ? 0.72 : 1)
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    let antigravityConnection = snapshot.providerID == "antigravity"
+                        ? model.subscriptionConnections.first { $0.accountID == snapshot.account.id }
+                        : nil
+                    AccountUsage(
+                        snapshot: snapshot,
+                        showsHeader: false,
+                        sameAccountLabels: snapshot.sameAccount(in: siblingSnapshots).map {
+                            $0.account.label ?? L("Default", "Standard")
+                        },
+                        credentialSourceName: snapshot.credentialSource.map {
+                            model.credentialSourceName($0)
+                        },
+                        onOpenAntigravityTerminal: snapshot.providerID == "antigravity"
+                            && !model.isDemo
+                            && antigravityConnection?.cliUsageCheck != true
+                            ? { model.openAntigravityTerminal(for: antigravityConnection) }
+                            : nil
+                    )
+                    if let dashboardURL {
+                        HStack {
+                            Spacer()
+                            Link(destination: dashboardURL) {
+                                HStack(spacing: 4) {
+                                    Text(L("Open Usage Page", "Åpne bruksside"))
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill((isDark ? Color.white : Color.black).opacity(isDark ? 0.04 : 0.03))
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    @ViewBuilder private var leadingIndicator: some View {
+        if snapshot.errorMessage != nil {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+                .frame(width: 15, height: 15)
+        } else if let reading = primaryReading {
+            Ring(fractionUsed: reading.window.fractionUsed ?? 0, pace: primaryPace, lineWidth: 2.5)
+                .frame(width: 15, height: 15)
+        } else {
+            ProviderGlyph(providerID: snapshot.providerID, name: providerName, size: 16)
+        }
+    }
+
+    @ViewBuilder private var trailingValue: some View {
+        if let reading = primaryReading {
+            let fraction = reading.window.fractionUsed ?? 0
+            let health = Tokens.healthColor(fractionUsed: fraction, pace: primaryPace, colorScheme: colorScheme)
+            Text("\(Int(reading.percentRemaining.rounded()))%")
+                .font(.system(size: 12.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(health)
+                .frame(width: Tokens.quotaValueWidth, alignment: .trailing)
+        } else if let balanceText {
+            Text(balanceText)
+                .font(.system(size: 11.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        } else {
+            Text("—")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: Tokens.quotaValueWidth, alignment: .trailing)
+        }
     }
 }
 #endif

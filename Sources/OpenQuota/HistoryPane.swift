@@ -7,6 +7,7 @@ import OpenQuotaCore
 struct HistoryPane: View {
     enum Metric: Hashable { case cost, tokens, footprint }
 
+    @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
     @State private var range = SpendHistoryRange.days30
     @State private var metric = Metric.cost
@@ -15,13 +16,24 @@ struct HistoryPane: View {
 
     private var history: SpendHistory { model.spendHistory }
 
+    private var summaryTint: Color {
+        if metric == .tokens {
+            return colorScheme == .dark
+                ? Color(red: 0.42, green: 0.67, blue: 0.98)
+                : Color(red: 0.14, green: 0.44, blue: 0.86)
+        }
+        return colorScheme == .dark
+            ? Color(red: 0.96, green: 0.68, blue: 0.25)
+            : Color(red: 0.82, green: 0.44, blue: 0.04)
+    }
+
     var body: some View {
         Group {
             if history.isEmpty {
                 emptyState
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
                         controls
                         if metric == .footprint {
                             FootprintView(history: history, range: range)
@@ -64,24 +76,44 @@ struct HistoryPane: View {
         } actions: {
             if !model.spendEnabled && !model.isDemo {
                 Button(SpendCopy.enableShort) { showingConsent = true }
+                    .buttonStyle(TidegaugePillButtonStyle(active: true))
             }
         }
     }
 
     private var controls: some View {
         ViewThatFits(in: .horizontal) {
-            HStack { rangePicker; Spacer(); metricPicker }
-            VStack(alignment: .leading, spacing: 10) { rangePicker; metricPicker }
+            HStack(spacing: 12) { rangePills; Spacer(); metricPills }
+            VStack(alignment: .leading, spacing: 10) { rangePills; metricPills }
             HStack {
                 rangeSelection.pickerStyle(.menu).labelsHidden()
                 Spacer()
-                metricPicker
+                metricPills
             }
         }
     }
 
-    private var rangePicker: some View {
-        rangeSelection.pickerStyle(.segmented).labelsHidden().fixedSize()
+    private var rangePills: some View {
+        HStack(spacing: 5) {
+            rangePill(L("Today", "I dag"), value: .today)
+            rangePill(L("Yesterday", "I går"), value: .yesterday)
+            rangePill(L("7 Days", "7 dager"), value: .days7)
+            rangePill(L("30 Days", "30 dager"), value: .days30)
+            rangePill(L("90 Days", "90 dager"), value: .days90)
+            rangePill(L("1 Year", "1 år"), value: .year)
+            rangePill(L("All", "Alt"), value: .all)
+        }
+        .fixedSize()
+    }
+
+    private func rangePill(_ title: String, value: SpendHistoryRange) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) { range = value }
+        } label: {
+            Text(title).lineLimit(1)
+        }
+        .buttonStyle(TidegaugePillButtonStyle(active: range == value, compact: true))
+        .accessibilityAddTraits(range == value ? .isSelected : [])
     }
 
     private var rangeSelection: some View {
@@ -96,52 +128,75 @@ struct HistoryPane: View {
         }
     }
 
-    private var metricPicker: some View {
-        Picker(L("Show", "Vis"), selection: $metric) {
-            Text(L("Cost", "Kostnad")).tag(Metric.cost)
-            Text(L("Tokens", "Tokens")).tag(Metric.tokens)
-            Text(L("Footprint", "Fotavtrykk")).tag(Metric.footprint)
+    private var metricPills: some View {
+        HStack(spacing: 5) {
+            metricPill(L("Cost", "Kostnad"), value: .cost)
+            metricPill(L("Tokens", "Tokens"), value: .tokens)
+            metricPill(L("Footprint", "Fotavtrykk"), value: .footprint)
         }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
+        .fixedSize()
+    }
+
+    private func metricPill(_ title: String, value: Metric) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) { metric = value }
+        } label: {
+            Text(title).lineLimit(1)
+        }
+        .buttonStyle(TidegaugePillButtonStyle(active: metric == value, compact: true))
+        .accessibilityAddTraits(metric == value ? .isSelected : [])
     }
 
     private var summary: some View {
         let total = history.total(range)
-        return VStack(alignment: .leading, spacing: 6) {
+        let rows = history.sources(range)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(format(total))
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
+                Text(metric == .cost ? SpendCopy.title : L("Token Volume", "Tokenvolum"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(summaryTint)
                 Spacer()
                 Text(metric == .cost ? SpendCopy.notBill : L("Input, output and cache", "Inndata, utdata og hurtigbuffer"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
+            Text(format(total))
+                .font(.system(size: 32, weight: .bold, design: .rounded))
+                .monospacedDigit()
             if metric == .cost, total.unpricedEvents > 0 {
-                Label(L("\(total.unpricedEvents) usage records are excluded from API value because model pricing is missing.",
-                        "\(total.unpricedEvents) bruksposter er utelatt fra API-verdien fordi modellpriser mangler."),
-                      systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                NoticeCallout(
+                    icon: "exclamationmark.triangle",
+                    text: L("\(total.unpricedEvents) usage records are excluded from API value because model pricing is missing.",
+                            "\(total.unpricedEvents) bruksposter er utelatt fra API-verdien fordi modellpriser mangler."),
+                    tint: .orange
+                )
             }
-            let colors = sourceColors
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
-                ForEach(history.sources(range)) { row in
-                    let name = model.spendSourceName(row.source)
-                    GridRow {
-                        HStack(spacing: 6) {
-                            Circle().fill(colors[row.source] ?? .gray).frame(width: 6, height: 6)
-                            Text(name.name)
-                            if let email = name.email {
-                                Text(email).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            if !rows.isEmpty {
+                CardDivider()
+                let colors = sourceColors
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    ForEach(rows) { row in
+                        let name = model.spendSourceName(row.source)
+                        GridRow {
+                            HStack(spacing: 7) {
+                                Circle().fill(colors[row.source] ?? .gray).frame(width: 6.5, height: 6.5)
+                                Text(name.name).fontWeight(.medium)
+                                if let email = name.email {
+                                    Text(email).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(format(row.total))
+                                .fontWeight(.semibold)
+                                .monospacedDigit()
+                                .gridColumnAlignment(.trailing)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(format(row.total)).monospacedDigit().gridColumnAlignment(.trailing)
+                        .font(.system(size: 12.5))
                     }
-                    .font(.callout)
                 }
             }
         }
+        .card(tint: summaryTint, horizontal: 16, vertical: 14)
     }
 
     /// Oranges for Claude sources, greens for Codex, in order of size; the
@@ -168,45 +223,53 @@ struct HistoryPane: View {
         let buckets = history.buckets(range)
         let colors = sourceColors
         let keys = colors.keys.sorted()
-        return Chart(buckets) { bucket in
-            BarMark(
-                x: .value(L("Date", "Dato"), bucket.start, unit: range.granularity),
-                y: .value(metric == .cost ? L("Cost", "Kostnad") : L("Tokens", "Tokens"), value(bucket.total)))
-            .foregroundStyle(by: .value(L("Source", "Kilde"), bucket.source))
-        }
-        .chartForegroundStyleScale(domain: keys, range: keys.map { colors[$0] ?? .gray })
-        .chartLegend(.hidden)
-        .chartXAxis {
-            if range == .today || range == .yesterday {
-                AxisMarks(values: .stride(by: .day)) {
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                }
-            } else {
-                AxisMarks(values: .automatic(desiredCount: 7))
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: L("Usage Over Time", "Bruk over tid"))
+            Chart(buckets) { bucket in
+                BarMark(
+                    x: .value(L("Date", "Dato"), bucket.start, unit: range.granularity),
+                    y: .value(metric == .cost ? L("Cost", "Kostnad") : L("Tokens", "Tokens"), value(bucket.total)))
+                .foregroundStyle(by: .value(L("Source", "Kilde"), bucket.source))
+                .cornerRadius(4)
             }
-        }
-        .chartYAxis {
-            AxisMarks { mark in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let number = mark.as(Double.self) { Text(axisLabel(number)) }
+            .chartForegroundStyleScale(domain: keys, range: keys.map { colors[$0] ?? .gray })
+            .chartLegend(.hidden)
+            .chartXAxis {
+                if range == .today || range == .yesterday {
+                    AxisMarks(values: .stride(by: .day)) {
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                            .foregroundStyle(.primary.opacity(0.12))
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                    }
+                } else {
+                    AxisMarks(values: .automatic(desiredCount: 7))
                 }
             }
+            .chartYAxis {
+                AxisMarks { mark in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                        .foregroundStyle(.primary.opacity(0.12))
+                    AxisValueLabel {
+                        if let number = mark.as(Double.self) { Text(axisLabel(number)) }
+                    }
+                }
+            }
+            .frame(height: 185)
         }
-        .frame(height: 170)
+        .card(horizontal: 16, vertical: 14)
     }
 
     private var models: some View {
         let top = history.topModels(range)
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(L("Top models", "Mest brukte modeller")).font(.headline)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: L("Top models", "Mest brukte modeller"))
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                 ForEach(top) { row in
                     GridRow {
-                        HStack(spacing: 6) {
-                            Circle().fill(Self.color(row.provider)).frame(width: 6, height: 6)
+                        HStack(spacing: 7) {
+                            Circle().fill(Self.color(row.provider)).frame(width: 6.5, height: 6.5)
                             Text(row.model.isEmpty ? L("Unknown", "Ukjent") : row.model)
+                                .fontWeight(.medium)
                                 .lineLimit(1).truncationMode(.middle)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,6 +278,7 @@ struct HistoryPane: View {
                             .gridColumnAlignment(.trailing)
                         Text(row.total.pricedEvents == 0 && row.total.unpricedEvents > 0
                              ? "—" : row.total.dollars.formatted(.currency(code: "USD")))
+                            .fontWeight(.semibold)
                             .monospacedDigit()
                             .gridColumnAlignment(.trailing)
                             .help(row.total.unpricedEvents > 0
@@ -222,40 +286,50 @@ struct HistoryPane: View {
                                       "\(row.total.unpricedEvents) forespørsler har ingen kjent pris og er utelatt fra kostnaden.")
                                   : "")
                     }
-                    .font(.callout)
+                    .font(.system(size: 12.5))
                 }
             }
         }
+        .card(horizontal: 16, vertical: 14)
     }
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.spend.pendingFiles > 0 {
-                Label(SpendCopy.catchingUp(model.spend.pendingFiles), systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption).foregroundStyle(.secondary)
+                NoticeCallout(icon: "arrow.triangle.2.circlepath", text: SpendCopy.catchingUp(model.spend.pendingFiles), tint: .secondary)
             }
             if model.spend.unreadableFiles > 0 {
-                Label(L("\(model.spend.unreadableFiles) log files contain unreadable records; saved totals may be incomplete.",
-                        "\(model.spend.unreadableFiles) loggfiler inneholder uleselige poster; lagrede totaler kan være ufullstendige."),
-                      systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
+                NoticeCallout(
+                    icon: "exclamationmark.circle",
+                    text: L("\(model.spend.unreadableFiles) log files contain unreadable records; saved totals may be incomplete.",
+                            "\(model.spend.unreadableFiles) loggfiler inneholder uleselige poster; lagrede totaler kan være ufullstendige."),
+                    tint: .secondary
+                )
             }
             if model.spend.skippedFiles > 0 {
-                Label(L("\(model.spend.skippedFiles) log files are too large to read and are left out.",
-                        "\(model.spend.skippedFiles) loggfiler er for store til å leses og er utelatt."),
-                      systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
+                NoticeCallout(
+                    icon: "exclamationmark.circle",
+                    text: L("\(model.spend.skippedFiles) log files are too large to read and are left out.",
+                            "\(model.spend.skippedFiles) loggfiler er for store til å leses og er utelatt."),
+                    tint: .secondary
+                )
             }
-            Text(savedNote)
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if !model.spendEnabled {
-                Text(L("Reading local logs is off, so no new days are saved.",
-                       "Lesing av lokale logger er av, så nye dager lagres ikke."))
-                    .font(.caption).foregroundStyle(.orange)
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(savedNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !model.spendEnabled {
+                        Text(L("Reading local logs is off, so no new days are saved.",
+                               "Lesing av lokale logger er av, så nye dager lagres ikke."))
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(L("Delete History…", "Slett historikk…")) { confirmingDelete = true }
+                    .buttonStyle(TidegaugePillButtonStyle(compact: true))
+                    .disabled(model.isDemo)
             }
-            Button(L("Delete History…", "Slett historikk…")) { confirmingDelete = true }
-                .disabled(model.isDemo)
         }
     }
 
