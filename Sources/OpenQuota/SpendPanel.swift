@@ -10,7 +10,7 @@ struct SpendPanel: View {
     @State private var showingConsent = false
 
     private var total: SpendTotal { model.spend.total(period: period) }
-    private var hasReading: Bool { model.spend.scannedAt != nil && !model.spend.pricingUnavailable && model.spend.hasLogs }
+    private var hasReading: Bool { model.spend.hasReading }
 
     /// Dominant provider color for the Tidegauge-style top-left ambient wash.
     private var accentColor: Color {
@@ -83,7 +83,7 @@ struct SpendPanel: View {
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(hasReading && (total.pricedEvents > 0 || (total.unpricedEvents == 0 && !model.spend.isPartial)) ? money(total.dollars) : "—")
+                Text(model.spend.showsDollarTotal(for: total) ? money(total.dollars) : "—")
                     .font(.system(size: 27, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -242,13 +242,7 @@ struct SpendPanel: View {
     }
 
     private var warning: String? {
-        if model.spend.pricingUnavailable { return SpendCopy.noPricing }
-        if model.spend.pendingFiles > 0 { return SpendCopy.catchingUp(model.spend.pendingFiles) }
-        if model.spend.isPartial { return SpendCopy.partial }
-        if total.unpricedEvents > 0 { return "\(total.unpricedEvents) \(SpendCopy.unpriced)" }
-        if model.spend.scannedAt == nil { return SpendCopy.scanning }
-        if !model.spend.hasLogs { return SpendCopy.noLogs }
-        return nil
+        model.spend.warning(for: total).map(SpendCopy.message(for:))
     }
 
     private func money(_ value: Double) -> String {
@@ -368,5 +362,16 @@ enum SpendCopy {
     static var unpriced: String { text("unpriced requests excluded", "forespørsler uten pris er utelatt") }
     static var scanning: String { text("Scanning local logs…", "Skanner lokale logger…") }
     static var noLogs: String { text("No recent local usage logs found.", "Fant ingen nylige lokale brukslogger.") }
+    static var partialBadge: String { text("Partial", "Delvis") }
+    static func message(for warning: SpendReadingWarning) -> String {
+        switch warning {
+        case .pricingUnavailable: return noPricing
+        case .catchingUp(let files): return catchingUp(files)
+        case .partial: return partial
+        case .unpricedEvents(let count): return "\(count) \(unpriced)"
+        case .scanning: return scanning
+        case .noLogs: return noLogs
+        }
+    }
 }
 #endif

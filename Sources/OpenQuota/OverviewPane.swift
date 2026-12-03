@@ -145,6 +145,7 @@ struct OverviewPane: View {
             todaySpendTile
             thirtyDaySpendTile
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var quotaHealthTile: some View {
@@ -204,13 +205,16 @@ struct OverviewPane: View {
                     .lineLimit(1)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 112, maxHeight: .infinity, alignment: .topLeading)
         .card(tint: tint, horizontal: 14, vertical: 12)
     }
 
     private var todaySpendTile: some View {
         let total = model.spend.total(period: .today)
-        let hasReading = model.spendEnabled && model.spend.scannedAt != nil && !model.spend.pricingUnavailable && model.spend.hasLogs
+        let hasReading = model.spendEnabled && model.spend.hasReading
+        let showTotal = model.spendEnabled && model.spend.showsDollarTotal(for: total)
+        let warning = model.spendEnabled ? model.spend.warning(for: total) : nil
+        let isIncomplete = showTotal && (warning?.indicatesIncompleteTotal == true)
         let amber = colorScheme == .dark
             ? Color(red: 0.96, green: 0.68, blue: 0.25)
             : Color(red: 0.82, green: 0.44, blue: 0.04)
@@ -235,16 +239,23 @@ struct OverviewPane: View {
             .frame(height: 22)
 
             if model.spendEnabled {
-                Text(hasReading && (total.pricedEvents > 0 || (total.unpricedEvents == 0 && !model.spend.isPartial))
-                     ? total.dollars.formatted(.currency(code: "USD")) : "—")
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(showTotal ? total.dollars.formatted(.currency(code: "USD")) : "—")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if isIncomplete, let warning {
+                        partialSpendBadge(warning: warning)
+                    }
+                }
 
                 if hasReading {
-                    todaySplitBar
-                } else {
+                    todaySplitBar(hasWarning: warning != nil)
+                }
+                if let warning {
+                    spendWarningCallout(warning)
+                } else if !hasReading {
                     Text(SpendCopy.notBill)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -258,50 +269,52 @@ struct OverviewPane: View {
                     .disabled(model.isDemo)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 112, maxHeight: .infinity, alignment: .topLeading)
         .card(tint: amber, horizontal: 14, vertical: 12)
     }
 
-    @ViewBuilder private var todaySplitBar: some View {
+    @ViewBuilder private func todaySplitBar(hasWarning: Bool) -> some View {
         let shares = SpendProvider.allCases
             .map { ($0, model.spend.total(provider: $0, period: .today).dollars) }
             .filter { $0.1 > 0 }
         let sum = shares.reduce(0) { $0 + $1.1 }
-        VStack(alignment: .leading, spacing: 6) {
-            if sum > 0 {
-                GeometryReader { proxy in
-                    let width = proxy.size.width - CGFloat(shares.count - 1) * 3
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.primary.opacity(0.08))
-                        HStack(spacing: 3) {
-                            ForEach(shares, id: \.0) { provider, dollars in
-                                Capsule().fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme))
-                                    .frame(width: max(width * dollars / sum, 4))
+        if !shares.isEmpty || !hasWarning {
+            VStack(alignment: .leading, spacing: 6) {
+                if sum > 0 {
+                    GeometryReader { proxy in
+                        let width = proxy.size.width - CGFloat(shares.count - 1) * 3
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.primary.opacity(0.08))
+                            HStack(spacing: 3) {
+                                ForEach(shares, id: \.0) { provider, dollars in
+                                    Capsule().fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme))
+                                        .frame(width: max(width * dollars / sum, 4))
+                                }
                             }
                         }
                     }
+                    .frame(height: 5)
                 }
-                .frame(height: 5)
-            }
-            HStack(spacing: 10) {
-                ForEach(shares.prefix(2), id: \.0) { provider, dollars in
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme))
-                            .frame(width: 5.5, height: 5.5)
-                        Text(HistoryPane.name(provider))
-                            .foregroundStyle(.secondary)
-                        Text(dollars.formatted(.currency(code: "USD")))
-                            .fontWeight(.medium)
-                            .monospacedDigit()
-                    }
-                    .font(.system(size: 11))
-                    .lineLimit(1)
-                }
-                if shares.isEmpty {
-                    Text(SpendCopy.notBill)
+                HStack(spacing: 10) {
+                    ForEach(shares.prefix(2), id: \.0) { provider, dollars in
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme))
+                                .frame(width: 5.5, height: 5.5)
+                            Text(HistoryPane.name(provider))
+                                .foregroundStyle(.secondary)
+                            Text(dollars.formatted(.currency(code: "USD")))
+                                .fontWeight(.medium)
+                                .monospacedDigit()
+                        }
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                    if shares.isEmpty {
+                        Text(SpendCopy.notBill)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -309,7 +322,11 @@ struct OverviewPane: View {
 
     private var thirtyDaySpendTile: some View {
         let total = model.spend.total(period: .thirtyDays)
-        let hasReading = model.spendEnabled && model.spend.scannedAt != nil && !model.spend.pricingUnavailable && model.spend.hasLogs
+        let hasReading = model.spendEnabled && model.spend.hasReading
+        let showTotal = model.spendEnabled && model.spend.showsDollarTotal(for: total)
+        let warning = model.spendEnabled ? model.spend.warning(for: total) : nil
+        let isIncomplete = showTotal && (warning?.indicatesIncompleteTotal == true)
+        let series = hasReading ? SpendPanel.dailySeries(from: model.spend.days, dayCount: 30) : nil
         let purple = colorScheme == .dark
             ? Color(red: 0.70, green: 0.56, blue: 0.98)
             : Color(red: 0.48, green: 0.28, blue: 0.84)
@@ -333,24 +350,77 @@ struct OverviewPane: View {
             }
             .frame(height: 22)
 
-            Text(hasReading && total.pricedEvents > 0
-                 ? total.dollars.formatted(.currency(code: "USD")) : "—")
-                .font(.system(size: 28, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            if model.spendEnabled {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(showTotal ? total.dollars.formatted(.currency(code: "USD")) : "—")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if isIncomplete, let warning {
+                        partialSpendBadge(warning: warning)
+                    }
+                }
 
-            if hasReading, let series = SpendPanel.dailySeries(from: model.spend.days, dayCount: 30) {
-                SpendSparkline(values: series, tint: purple)
-                    .frame(height: 28)
+                if let series {
+                    SpendSparkline(values: series, tint: purple)
+                        .frame(height: 28)
+                }
+                if let warning {
+                    spendWarningCallout(warning)
+                } else if series == nil {
+                    Text(SpendCopy.notBill)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
             } else {
+                Text("—")
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
                 Text(SpendCopy.notBill)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 112, maxHeight: .infinity, alignment: .topLeading)
         .card(tint: purple, horizontal: 14, vertical: 12)
+    }
+
+    private func partialSpendBadge(warning: SpendReadingWarning) -> some View {
+        let message = SpendCopy.message(for: warning)
+        return HStack(spacing: 3) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 8.5, weight: .semibold))
+            Text(SpendCopy.partialBadge)
+                .font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundStyle(colorScheme == .dark
+            ? Color(red: 0.98, green: 0.62, blue: 0.24)
+            : Color(red: 0.78, green: 0.36, blue: 0.04))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            Color.orange.opacity(colorScheme == .dark ? 0.16 : 0.12),
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .fixedSize()
+        .help(message)
+        .accessibilityLabel(message)
+    }
+
+    private func spendWarningCallout(_ warning: SpendReadingWarning) -> some View {
+        let isAlert: Bool
+        switch warning {
+        case .pricingUnavailable, .partial, .unpricedEvents:
+            isAlert = true
+        case .catchingUp, .scanning, .noLogs:
+            isAlert = false
+        }
+        return NoticeCallout(
+            icon: isAlert ? "exclamationmark.triangle" : "info.circle",
+            text: SpendCopy.message(for: warning),
+            tint: isAlert ? .orange : .secondary
+        )
     }
 
     private var emptyState: some View {

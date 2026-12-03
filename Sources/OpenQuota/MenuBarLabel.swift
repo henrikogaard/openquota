@@ -67,19 +67,16 @@ struct MenuBarLabel: View {
         )
     }
 
-    private var todaySpendDollars: Double? {
-        guard showsTodaySpend,
-              model.spendEnabled,
-              model.spend.scannedAt != nil,
-              !model.spend.pricingUnavailable,
-              model.spend.hasLogs else { return nil }
+    private var todaySpendReading: (dollars: Double, isIncomplete: Bool)? {
+        guard showsTodaySpend, model.spendEnabled else { return nil }
         let total = model.spend.total(period: .today)
-        guard total.pricedEvents > 0 || (total.unpricedEvents == 0 && !model.spend.isPartial) else { return nil }
-        return total.dollars
+        guard model.spend.showsDollarTotal(for: total) else { return nil }
+        let isIncomplete = model.spend.warning(for: total)?.indicatesIncompleteTotal == true
+        return (total.dollars, isIncomplete)
     }
 
     private var todaySpendCompact: String? {
-        todaySpendDollars.map(MenuBarSpendFormatter.compactUSD)
+        todaySpendReading.map { MenuBarSpendFormatter.compactUSD($0.dollars) }
     }
 
     private var lowestDisplayedPercent: Double? {
@@ -320,9 +317,10 @@ struct MenuBarLabel: View {
             description = ([scope.title] + lines).joined(separator: "\n")
         }
 
-        if let dollars = todaySpendDollars {
-            let formatted = dollars.formatted(.currency(code: "USD"))
-            description += "\n" + L("Estimated spend today: \(formatted)", "Estimert forbruk i dag: \(formatted)")
+        if let spend = todaySpendReading {
+            let formatted = spend.dollars.formatted(.currency(code: "USD"))
+            let suffix = spend.isIncomplete ? " (" + L("partial", "delvis") + ")" : ""
+            description += "\n" + L("Estimated spend today: \(formatted)", "Estimert forbruk i dag: \(formatted)") + suffix
         }
         return description
     }

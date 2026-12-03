@@ -422,6 +422,66 @@ final class SpendTests: XCTestCase {
         XCTAssertEqual(SpendPeriod.yesterday.interval(now: transition, calendar: oslo).duration, 23 * 3600)
     }
 
+    func testSpendSummaryWarningsAndDisplayableTotals() {
+        var summary = SpendSummary()
+        var total = SpendTotal()
+
+        // Before first scan finishes.
+        XCTAssertFalse(summary.hasReading)
+        XCTAssertFalse(summary.showsDollarTotal(for: total))
+        XCTAssertEqual(summary.warning(for: total), .scanning)
+
+        // Completed scan with no logs.
+        summary.scannedAt = now
+        XCTAssertFalse(summary.hasReading)
+        XCTAssertFalse(summary.showsDollarTotal(for: total))
+        XCTAssertEqual(summary.warning(for: total), .noLogs)
+
+        // Complete scan with logs and zero spend -> accurate $0.00, no warning.
+        summary.hasLogs = true
+        XCTAssertTrue(summary.hasReading)
+        XCTAssertTrue(summary.showsDollarTotal(for: total))
+        XCTAssertNil(summary.warning(for: total))
+
+        // Unpriced events only -> suppress $0.00 and surface unpriced warning.
+        total.unpricedEvents = 2
+        XCTAssertFalse(summary.showsDollarTotal(for: total))
+        XCTAssertEqual(summary.warning(for: total), .unpricedEvents(2))
+        XCTAssertEqual(summary.warning(for: total)?.indicatesIncompleteTotal, true)
+
+        // Mixed priced + unpriced -> show subtotal AND flag incomplete warning.
+        total.pricedEvents = 3
+        total.estimatedUSD = 4.50
+        XCTAssertTrue(summary.showsDollarTotal(for: total))
+        XCTAssertEqual(summary.warning(for: total), .unpricedEvents(2))
+        XCTAssertEqual(summary.warning(for: total)?.indicatesIncompleteTotal, true)
+
+        // Partial scan takes precedence over unpriced events.
+        summary.isPartial = true
+        XCTAssertTrue(summary.showsDollarTotal(for: total))
+        XCTAssertEqual(summary.warning(for: total), .partial)
+        XCTAssertEqual(summary.warning(for: total)?.indicatesIncompleteTotal, true)
+
+        // Partial scan with zero priced events suppresses misleading $0.00.
+        var emptyTotal = SpendTotal()
+        XCTAssertFalse(summary.showsDollarTotal(for: emptyTotal))
+        XCTAssertEqual(summary.warning(for: emptyTotal), .partial)
+
+        // Pending files takes precedence over partial.
+        summary.pendingFiles = 5
+        XCTAssertEqual(summary.warning(for: total), .catchingUp(pendingFiles: 5))
+        XCTAssertEqual(summary.warning(for: total)?.indicatesIncompleteTotal, true)
+
+        // Pricing unavailable takes highest precedence and hides totals.
+        summary.pricingUnavailable = true
+        XCTAssertFalse(summary.hasReading)
+        XCTAssertFalse(summary.showsDollarTotal(for: total))
+        XCTAssertEqual(summary.warning(for: total), .pricingUnavailable)
+        XCTAssertEqual(summary.warning(for: total)?.indicatesIncompleteTotal, false)
+        emptyTotal.pricedEvents = 0
+        XCTAssertFalse(summary.showsDollarTotal(for: emptyTotal))
+    }
+
     private var stamp: String { now.ISO8601Format() }
     private func claude(id: String, model: String) -> [String: Any] {
         ["timestamp": stamp, "requestId": "request", "message":
