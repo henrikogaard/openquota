@@ -16,6 +16,9 @@ final class AppModel {
     private(set) var hiddenProviderIDs = Set(UserDefaults.standard.stringArray(forKey: AppModel.hiddenProvidersKey) ?? [])
     /// Display names of hidden providers that are still installed.
     private(set) var hiddenProviderNames: [String: String] = [:]
+    /// The user's account order from Settings → Accounts (`AccountOrder` keys).
+    /// Empty until they first reorder; then the popover and Overview follow it.
+    private(set) var accountOrder = UserDefaults.standard.stringArray(forKey: AppModel.accountOrderKey) ?? []
     private(set) var codexLoginStatus: String?
     private(set) var codexLoginBusy = false
     enum SettingsTab: Hashable { case overview, accounts, history, general }
@@ -78,7 +81,7 @@ final class AppModel {
             stale.isStale = true
             return stale
         }
-        snapshots = sorted(cached)
+        snapshots = ordered(cached.values)
         rebuildProviders()
         let scheduler = RefreshScheduler(providers: providers, store: store)
         self.scheduler = scheduler
@@ -104,11 +107,26 @@ final class AppModel {
             .first!.appendingPathComponent("openquota", isDirectory: true)
     }
 
-    private func sorted(_ values: [String: UsageSnapshot]) -> [UsageSnapshot] {
-        values.values.sorted {
+    /// Provider, label and id, then the user's own order on top. An account
+    /// without a place of its own (e.g. a Claude Desktop card) follows its
+    /// provider's row, else goes last.
+    private func ordered(_ values: some Sequence<UsageSnapshot>) -> [UsageSnapshot] {
+        let natural = values.sorted {
             ($0.providerID, $0.account.label ?? "", $0.account.id)
                 < ($1.providerID, $1.account.label ?? "", $1.account.id)
         }
+        return AccountOrder.apply(accountOrder, to: natural) {
+            [$0.account.id, AccountOrder.providerKey($0.providerID)]
+        }
+    }
+
+    static let accountOrderKey = "accountOrder"
+
+    func setAccountOrder(_ keys: [String]) {
+        guard !isDemo, keys != accountOrder else { return }
+        accountOrder = keys
+        UserDefaults.standard.set(keys, forKey: Self.accountOrderKey)
+        snapshots = ordered(snapshots)
     }
 
     private func pullFromStore() async {
@@ -116,7 +134,7 @@ final class AppModel {
         await refreshChangedStatusLineReadings()
         await store.markStale(olderThan: 300)
         let state = await store.state()
-        let updated = sorted(state.snapshots)
+        let updated = ordered(state.snapshots.values)
         refreshing = state.isRefreshing
         guard snapshots != updated else { return }
         snapshots = updated
@@ -697,8 +715,11 @@ final class AppModel {
         }
     }
 
-    func renameAccount(_ account: AccountDescriptor, label: String) throws {
+    /// An empty label clears it, so the provider name shows instead.
+    func renameAccount(_ account: AccountDescriptor, label rawLabel: String) throws {
         guard !isDemo else { return }
+        let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label: String? = trimmed.isEmpty ? nil : trimmed
         if let generic = specProviders().first(where: { $0.id == account.account.providerID }) {
             try generic.renameKey(accountID: account.id, label: label)
         } else if let cursor = providers.compactMap({ $0 as? CursorProvider }).first,
@@ -710,7 +731,40 @@ final class AppModel {
         } else if account.account.providerID == "opencode-console" {
             try openCodeConsole?.rename(accountID: account.id, label: label)
         }
-        refreshNow()
+        labelsChanged()
+    }
+
+    func renameSubscriptionConnection(_ connection: SubscriptionConnection, label: String) throws {
+        guard !isDemo else { return }
+        do { try subscriptionStore.rename(id: connection.id, label: label) }
+        catch SubscriptionConnectionStoreError.invalidLabel {
+            throw RenameError.invalidLabel
+        }
+        labelsChanged()
+    }
+
+    func renameProfile(id: String, label: String) throws {
+        guard !isDemo else { return }
+        do { try profileStore.rename(id: id, label: label) }
+        catch LocalAccountProfileError.invalidLabel {
+            throw RenameError.invalidLabel
+        }
+        labelsChanged()
+    }
+
+    enum RenameError: Error { case invalidLabel }
+
+    /// Providers carry labels from their stores; reload them and re-register
+    /// accounts so cards show the new name now. Unlike `refreshNow`, this
+    /// fetches only accounts already due and never runs CLI usage checks.
+    private func labelsChanged() {
+        rebuildProviders()
+        let updated = providers
+        Task {
+            await scheduler?.setProviders(updated)
+            await scheduler?.refreshAll(force: false)
+            await pullFromStore()
+        }
     }
 
     func savedAccounts() async throws -> [AccountDescriptor] {

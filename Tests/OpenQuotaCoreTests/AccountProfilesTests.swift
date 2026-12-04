@@ -28,6 +28,26 @@ final class AccountProfilesTests: XCTestCase {
         XCTAssertTrue(try store.profiles().isEmpty)
     }
 
+    func test_renameChangesOnlyTheLabel() throws {
+        let directory = try temporaryDirectory()
+        let credentialFile = directory.appendingPathComponent("credentials.json")
+        try Data("{}".utf8).write(to: credentialFile)
+        let store = LocalAccountProfileStore(url: directory.appendingPathComponent("profiles.json"))
+        let profile = try store.add(providerID: "grok", label: "Work", credentialPath: credentialFile.path)
+
+        let renamed = try store.rename(id: profile.id, label: " Personal ")
+        XCTAssertEqual(renamed.label, "Personal")
+        XCTAssertEqual(try store.profiles(),
+                       [LocalAccountProfile(id: profile.id, providerID: "grok", label: "Personal",
+                                            credentialPath: profile.credentialPath)])
+        XCTAssertThrowsError(try store.rename(id: profile.id, label: " ")) {
+            XCTAssertEqual($0 as? LocalAccountProfileError, .invalidLabel)
+        }
+        XCTAssertThrowsError(try store.rename(id: "missing", label: "Other")) {
+            XCTAssertEqual($0 as? LocalAccountProfileError, .profileNotFound)
+        }
+    }
+
     func test_storeValidatesProviderPathFileTypeAndSize() throws {
         let directory = try temporaryDirectory()
         let credentialFile = directory.appendingPathComponent("credentials.json")

@@ -59,7 +59,10 @@ macOS 26 Tahoe and later. The popover window keeps the system material; its card
   followed by a responsive two-column grid of elevated provider cards.
 - Accounts pairs a Tidegauge elevated sidebar (with live semantic health rings per
   account and circular +/− actions) with a hero account header card above the
-  grouped detail `Form`.
+  grouped detail `Form`. Rows drag to reorder within their section (row menu:
+  Rename, Move Up, Move Down); the saved order then drives the popover and
+  Overview. Subscriptions, API keys and local profiles have an editable Label
+  that saves on Return, on leaving the field, or on switching rows.
 - History uses Tidegauge capsule pills for range (today, yesterday, 7 days,
   30 days, 90 days, 1 year, all) and metric (cost, tokens, footprint), falling
   back to a menu when narrow. Summary, stacked bar chart (with dashed guides),
