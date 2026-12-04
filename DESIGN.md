@@ -16,8 +16,12 @@ macOS 26 Tahoe and later. The popover window keeps the system material; its card
   help), hover-highlighted action/usage-page arrow.
 - Every window remains visible on one line: 15pt semantic health ring, label, short reset
   ("3d 8h · Sun"), percentage left. The percentage column is 44pt wide so
-  values align. Windows without a meter keep the two-line row. A provider
-  with several accounts adds a hairline divider and one-line account header above each group.
+  values align. Windows without a meter keep the two-line row.
+- A provider with several accounts drops the per-account header line: the account
+  name leads its first window row in a shared column sized to the widest name
+  (capped at 80pt; only an overfull row truncates it), the window label turns
+  secondary, and plan and email move to the row's help text. Hairline dividers
+  separate accounts; balances, notes and errors sit beneath, indented under the name.
 - Rings and percentages carry semantic health colors: emerald green above 50% left
   and on pace, warm amber below 50% left or burning ahead of pace (`empty in …`),
   orange at 80% used, red at 90% used.
@@ -55,7 +59,10 @@ macOS 26 Tahoe and later. The popover window keeps the system material; its card
   followed by a responsive two-column grid of elevated provider cards.
 - Accounts pairs a Tidegauge elevated sidebar (with live semantic health rings per
   account and circular +/− actions) with a hero account header card above the
-  grouped detail `Form`.
+  grouped detail `Form`. Rows drag to reorder within their section (row menu:
+  Rename, Move Up, Move Down); the saved order then drives the popover and
+  Overview. Subscriptions, API keys and local profiles have an editable Label
+  that saves on Return, on leaving the field, or on switching rows.
 - History uses Tidegauge capsule pills for range (today, yesterday, 7 days,
   30 days, 90 days, 1 year, all) and metric (cost, tokens, footprint), falling
   back to a menu when narrow. Summary, stacked bar chart (with dashed guides),

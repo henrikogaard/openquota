@@ -224,6 +224,31 @@ final class SubscriptionUsageTests: XCTestCase {
         XCTAssertTrue(try store.connections().isEmpty)
     }
 
+    func test_renameChangesOnlyTheLabel() throws {
+        let directory = try makeDirectory()
+        let store = SubscriptionConnectionStore(url: directory.appendingPathComponent("connections.json"))
+        let first = try store.addCodex(label: "Work")
+        let second = try store.addCodex(label: "Home")
+
+        let renamed = try store.rename(id: first.id, label: "  Client  ")
+        XCTAssertEqual(renamed.label, "Client")
+        XCTAssertEqual(renamed.id, first.id)
+        XCTAssertEqual(renamed.directory, first.directory)
+        XCTAssertEqual(renamed.accountID, first.accountID)
+        XCTAssertEqual(try store.connections().map(\.label), ["Client", "Home"])
+
+        XCTAssertThrowsError(try store.rename(id: second.id, label: "   ")) {
+            XCTAssertEqual($0 as? SubscriptionConnectionStoreError, .invalidLabel)
+        }
+        XCTAssertThrowsError(try store.rename(id: second.id, label: String(repeating: "x", count: 129))) {
+            XCTAssertEqual($0 as? SubscriptionConnectionStoreError, .invalidLabel)
+        }
+        XCTAssertThrowsError(try store.rename(id: UUID(), label: "Other")) {
+            XCTAssertEqual($0 as? SubscriptionConnectionStoreError, .connectionNotFound)
+        }
+        XCTAssertEqual(try store.connections().map(\.label), ["Client", "Home"])
+    }
+
     func test_connectionStoreBoundsReadsAndRejectsDuplicateIDs() throws {
         let directory = try makeDirectory()
         let url = directory.appendingPathComponent("connections.json")

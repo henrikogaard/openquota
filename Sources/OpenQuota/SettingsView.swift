@@ -142,6 +142,8 @@ struct AccountsPane: View {
     @State private var selection: String?
     @State private var errorText: String?
     @State private var confirmingRemoval = false
+    /// Row whose label field should take focus (context menu → Rename).
+    @State private var renameRequest: String?
 
     private static var sections: [String] { AccountItem.sectionTitles }
 
@@ -165,7 +167,46 @@ struct AccountsPane: View {
         out += model.hiddenProviderIDs.sorted().map {
             AccountItem(id: "hidden:\($0)", providerID: $0, title: L("Hidden", "Skjult"), kind: .hidden)
         }
-        return out
+        return AccountOrder.apply(model.accountOrder, to: out) { $0.orderKey.map { [$0] } ?? [] }
+    }
+
+    private func rows(in section: String) -> [AccountItem] {
+        items.filter { $0.section == section }
+    }
+
+    /// Saves every orderable row in display order with one section's move
+    /// applied, so the popover and Overview follow the whole list.
+    private func move(in section: String, fromOffsets offsets: IndexSet, toOffset destination: Int) {
+        let shown = Self.sections.flatMap { current -> [String] in
+            let keys = rows(in: current).compactMap(\.orderKey)
+            return current == section
+                ? AccountOrder.moving(keys, fromOffsets: offsets, toOffset: destination)
+                : keys
+        }
+        withAnimation(.snappy(duration: 0.2)) {
+            model.setAccountOrder(AccountOrder.merged(shown: shown, previous: model.accountOrder))
+        }
+    }
+
+    @ViewBuilder private func rowMenu(_ item: AccountItem, in rows: [AccountItem]) -> some View {
+        if item.isRenamable {
+            Button(L("Rename", "Gi nytt navn")) {
+                selection = item.id
+                renameRequest = item.id
+            }
+            .disabled(model.isDemo)
+        }
+        if item.orderKey != nil, let index = rows.firstIndex(where: { $0.id == item.id }) {
+            if item.isRenamable { Divider() }
+            Button(L("Move Up", "Flytt opp")) {
+                move(in: item.section, fromOffsets: [index], toOffset: index - 1)
+            }
+            .disabled(model.isDemo || index == 0)
+            Button(L("Move Down", "Flytt ned")) {
+                move(in: item.section, fromOffsets: [index], toOffset: index + 2)
+            }
+            .disabled(model.isDemo || index == rows.count - 1)
+        }
     }
 
     private var selected: AccountItem? { items.first { $0.id == selection } }
@@ -185,7 +226,7 @@ struct AccountsPane: View {
             VStack(spacing: 0) {
                 List(selection: $selection) {
                     ForEach(Self.sections, id: \.self) { section in
-                        let rows = items.filter { $0.section == section }
+                        let rows = rows(in: section)
                         if !rows.isEmpty {
                             Section(section) {
                                 ForEach(rows) { item in
@@ -196,7 +237,13 @@ struct AccountsPane: View {
                                         snapshot: snapshot(for: item),
                                         isExperimental: model.isExperimentalProvider(item.providerID))
                                         .tag(item.id)
+                                        .contextMenu { rowMenu(item, in: rows) }
+                                        .moveDisabled(item.orderKey == nil || model.isDemo)
                                 }
+                                // Drag within a section; the popover follows this order.
+                                .onMove(perform: rows.contains { $0.orderKey == nil } ? nil : { offsets, destination in
+                                    move(in: section, fromOffsets: offsets, toOffset: destination)
+                                })
                             }
                         }
                     }
@@ -242,7 +289,8 @@ struct AccountsPane: View {
 
             Group {
                 if let selected {
-                    AccountDetail(model: model, item: selected, onChange: reloadSoon)
+                    AccountDetail(model: model, item: selected, renameRequest: $renameRequest,
+                                  onChange: reloadSoon)
                         .id(selected.id)
                 } else {
                     ContentUnavailableView {
@@ -361,6 +409,26 @@ struct AccountItem: Identifiable {
         return true
     }
 
+    /// This row's key in the user's order (`AccountOrder`); hidden providers
+    /// have none and stay alphabetical.
+    var orderKey: String? {
+        switch kind {
+        case .subscription(let connection): connection.accountID
+        case .saved(let account): account.id
+        case .profile(let profile): AccountOrder.profileKey(profile.id)
+        case .detected: AccountOrder.providerKey(providerID)
+        case .hidden: nil
+        }
+    }
+
+    /// Accounts the user added keep a label of their own; detected CLIs don't.
+    var isRenamable: Bool {
+        switch kind {
+        case .subscription, .saved, .profile: true
+        case .detected, .hidden: false
+        }
+    }
+
     /// Detected providers can't be removed (their sign-in isn't ours), only hidden.
     var hidesInsteadOfRemoving: Bool {
         if case .detected = kind { return true }
@@ -459,8 +527,10 @@ struct ExperimentalBadge: View {
 struct AccountDetail: View {
     var model: AppModel
     var item: AccountItem
+    @Binding var renameRequest: String?
     var onChange: () -> Void
     @State private var label = ""
+    @FocusState private var labelFocused: Bool
     @State private var errorText: String?
     @State private var replacingAccount: AccountDescriptor?
 
@@ -572,10 +642,14 @@ struct AccountDetail: View {
                         if isExperimental { ExperimentalBadge() }
                     }
                 }
-                if case .saved(let account) = item.kind {
+                if item.isRenamable {
                     TextField(L("Label", "Navn"), text: $label)
-                        .onSubmit { rename(account) }
-                        .disabled(model.codexLoginBusy)
+                        .focused($labelFocused)
+                        .onSubmit(commitLabel)
+                        .onChange(of: labelFocused) { _, focused in
+                            if !focused { commitLabel() }
+                        }
+                        .disabled(model.isDemo || model.codexLoginBusy)
                 } else {
                     LabeledContent(L("Label", "Navn"), value: item.title)
                 }
@@ -784,6 +858,16 @@ struct AccountDetail: View {
         .formStyle(.grouped)
         }
         .onAppear { label = item.title }
+        // Leaving for another row or tab while typing still saves.
+        .onDisappear(perform: commitLabel)
+        .onChange(of: item.title) { _, title in
+            if !labelFocused { label = title }
+        }
+        .onChange(of: renameRequest, initial: true) { _, request in
+            guard request == item.id else { return }
+            renameRequest = nil
+            DispatchQueue.main.async { labelFocused = true }
+        }
         .sheet(item: $replacingAccount) { account in
             ReplaceCredentialSheet(model: model, account: account) {
                 replacingAccount = nil
@@ -850,11 +934,29 @@ struct AccountDetail: View {
                 .locale(Localized.appLocale))
     }
 
-    private func rename(_ account: AccountDescriptor) {
+    /// Saves the label field if it changed. An API key may clear its label
+    /// (the provider name shows instead); subscriptions and profiles need one.
+    private func commitLabel() {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != item.title, !model.isDemo else { return }
         do {
-            try model.renameAccount(account, label: label)
+            switch item.kind {
+            case .subscription(let connection):
+                try model.renameSubscriptionConnection(connection, label: trimmed)
+            case .saved(let account):
+                try model.renameAccount(account, label: trimmed)
+            case .profile(let profile):
+                try model.renameProfile(id: profile.id, label: trimmed)
+            case .detected, .hidden:
+                return
+            }
+            // Only an API key can clear its label; its row then shows the provider name.
+            label = trimmed.isEmpty ? model.providerName(item.providerID) : trimmed
             errorText = nil
             onChange()
+        } catch AppModel.RenameError.invalidLabel {
+            label = item.title
+            errorText = L("Enter a label of up to 128 characters.", "Skriv et navn på opptil 128 tegn.")
         } catch {
             errorText = (error as? ProviderError)?.userMessage ?? L("The label could not be saved.", "Navnet kunne ikke lagres.")
         }

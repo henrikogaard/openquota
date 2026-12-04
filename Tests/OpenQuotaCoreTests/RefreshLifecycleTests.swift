@@ -39,6 +39,27 @@ final class RefreshLifecycleTests: XCTestCase {
         XCTAssertFalse(state.isRefreshing)
     }
 
+    func test_registerAccountsRelabelsWithoutFetching() async {
+        let account = descriptor("p@one", label: "Old")
+        let probe = RefreshTestProbe()
+        let provider = RefreshTestProvider(id: "p", accounts: [account], probe: probe)
+        let store = SnapshotStore()
+        let scheduler = RefreshScheduler(providers: [provider], store: store)
+        await scheduler.refreshAll()
+        let fetchesBefore = await probe.stats().fetches
+        XCTAssertEqual(fetchesBefore, 1)
+
+        await probe.setAccounts([descriptor("p@one", label: "New")])
+        await scheduler.registerAccounts()
+
+        let snapshot = await store.snapshot(for: "p@one")
+        XCTAssertEqual(snapshot?.account.label, "New")
+        // The plan from the earlier fetch survives a label-only update.
+        XCTAssertEqual(snapshot?.account.plan, "Plus")
+        let fetchesAfter = await probe.stats().fetches
+        XCTAssertEqual(fetchesAfter, 1)
+    }
+
     func test_refreshConcurrencyIsBoundedByConfig() async {
         let accounts = (0..<9).map { descriptor("p@\($0)") }
         let probe = RefreshTestProbe(fetchDelayNanoseconds: 25_000_000)

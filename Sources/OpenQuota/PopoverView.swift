@@ -301,33 +301,116 @@ struct ProviderSection: View {
                     .accessibilityLabel(L("Open \(name) Usage Page", "Åpne bruksside for \(name)"))
                 }
             }
-            ForEach(Array(snapshots.enumerated()), id: \.element.account.id) { index, snapshot in
-                if index > 0 {
-                    CardDivider()
-                        .padding(.vertical, 1)
-                }
-                let antigravityConnection = snapshot.providerID == "antigravity"
-                    ? model.subscriptionConnections.first { $0.accountID == snapshot.account.id }
-                    : nil
-                AccountUsage(
-                    snapshot: snapshot,
-                    showsHeader: single == nil,
-                    sameAccountLabels: snapshot.sameAccount(in: snapshots).map {
-                        $0.account.label ?? L("Default", "Standard")
-                    },
-                    credentialSourceName: snapshot.credentialSource.map {
-                        model.credentialSourceName($0)
-                    },
-                    onOpenAntigravityTerminal: snapshot.providerID == "antigravity"
-                        && !model.isDemo
-                        && antigravityConnection?.cliUsageCheck != true
-                        ? { model.openAntigravityTerminal(for: antigravityConnection) }
-                        : nil)
+            if let single {
+                accountUsage(single)
+            } else {
+                MultiAccountRows(snapshots: snapshots, details: { accountUsage($0, showsMeterWindows: false) })
             }
         }
         .card(horizontal: 13, vertical: 11)
     }
 
+    private func accountUsage(_ snapshot: UsageSnapshot, showsMeterWindows: Bool = true) -> AccountUsage {
+        let antigravityConnection = snapshot.providerID == "antigravity"
+            ? model.subscriptionConnections.first { $0.accountID == snapshot.account.id }
+            : nil
+        return AccountUsage(
+            snapshot: snapshot,
+            showsMeterWindows: showsMeterWindows,
+            sameAccountLabels: snapshot.sameAccount(in: snapshots).map {
+                $0.account.label ?? L("Default", "Standard")
+            },
+            credentialSourceName: snapshot.credentialSource.map {
+                model.credentialSourceName($0)
+            },
+            onOpenAntigravityTerminal: snapshot.providerID == "antigravity"
+                && !model.isDemo
+                && antigravityConnection?.cliUsageCheck != true
+                ? { model.openAntigravityTerminal(for: antigravityConnection) }
+                : nil)
+    }
+}
+
+/// Several accounts under one provider: one aligned line per meter window with
+/// the account name leading its first line, plan and email in help text.
+/// Balances, notes and errors follow beneath, indented under the name.
+struct MultiAccountRows: View {
+    var snapshots: [UsageSnapshot]
+    var details: (UsageSnapshot) -> AccountUsage
+    @State private var nameWidth: CGFloat?
+
+    static func name(_ account: AccountIdentity) -> String {
+        account.label ?? account.email ?? L("Default", "Standard")
+    }
+
+    static func detail(_ account: AccountIdentity) -> String {
+        let name = name(account)
+        let email = account.email.flatMap { $0 == name ? nil : $0 }
+        return [name, account.plan.map(Format.planName), email].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(snapshots.enumerated()), id: \.element.account.id) { index, snapshot in
+                if index > 0 {
+                    CardDivider()
+                        .padding(.vertical, 1)
+                }
+                accountRows(snapshot)
+            }
+        }
+        // Size the name column to the widest name so window labels line up.
+        .background(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(snapshots.enumerated()), id: \.offset) { _, snapshot in
+                    Text(Self.name(snapshot.account)).font(AccountColumn.font)
+                }
+            }
+            .fixedSize()
+            .hidden()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nameWidth = $0.rounded(.up) }
+        }
+    }
+
+    @ViewBuilder private func accountRows(_ snapshot: UsageSnapshot) -> some View {
+        let meters = snapshot.windows.filter { AccountUsage.isMeterRow($0, providerID: snapshot.providerID) }
+        let usage = details(snapshot)
+        let dimmed = snapshot.isStale && snapshot.errorMessage == nil
+        VStack(alignment: .leading, spacing: 6) {
+            if meters.isEmpty {
+                HStack(spacing: 9) {
+                    if snapshot.errorMessage != nil {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .frame(width: 15, height: 15)
+                    } else {
+                        Circle()
+                            .stroke(.primary.opacity(0.12), lineWidth: 2.5)
+                            .frame(width: 15, height: 15)
+                    }
+                    AccountNameCell(column: column(snapshot, first: true))
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 1)
+                .help(Self.detail(snapshot.account))
+                .opacity(dimmed ? 0.72 : 1)
+            } else {
+                ForEach(Array(meters.enumerated()), id: \.element.id) { index, window in
+                    CompactQuotaRow(window: window, account: column(snapshot, first: index == 0))
+                        .opacity(dimmed ? 0.72 : 1)
+                }
+            }
+            if usage.hasVisibleContent {
+                usage.padding(.leading, 24)
+            }
+        }
+    }
+
+    private func column(_ snapshot: UsageSnapshot, first: Bool) -> AccountColumn {
+        AccountColumn(name: Self.name(snapshot.account), showsName: first,
+                      width: nameWidth, detail: Self.detail(snapshot.account))
+    }
 }
 
 /// Two connections signed in to one account show the same quota twice.
@@ -350,12 +433,33 @@ struct SameAccountWarning: View {
 }
 
 /// Every window of one account, plus balance, freshness and errors.
+/// With `showsMeterWindows` off, only what a multi-account row can't show.
 struct AccountUsage: View {
     var snapshot: UsageSnapshot
-    var showsHeader: Bool
+    var showsMeterWindows = true
     var sameAccountLabels: [String] = []
     var credentialSourceName: String?
     var onOpenAntigravityTerminal: (() -> Void)?
+
+    /// Windows a one-line ring row can show; OpenRouter key usage has its own view.
+    static func isMeterRow(_ window: UsageWindow, providerID: String) -> Bool {
+        !(providerID == "openrouter" && window.kind == .credits) && CompactQuotaRow.fits(window)
+    }
+
+    private var visibleWindows: [UsageWindow] {
+        showsMeterWindows
+            ? snapshot.windows
+            : snapshot.windows.filter { !Self.isMeterRow($0, providerID: snapshot.providerID) }
+    }
+
+    /// False when the body would render nothing, so a caller can skip its spacing.
+    var hasVisibleContent: Bool {
+        !visibleWindows.isEmpty || !sameAccountLabels.isEmpty
+            || (snapshot.providerID == "openrouter" && snapshot.creditsRemaining != nil)
+            || snapshot.openRouter?.balanceIssue != nil || snapshot.openRouter?.keyIssue != nil
+            || balance != nil || snapshot.windows.isEmpty || snapshot.errorMessage != nil
+            || (snapshot.isStale && snapshot.lastSuccessfulAt != nil)
+    }
 
     private var balance: String? {
         // Key usage and workspace budgets are separate from prepaid wallet funds.
@@ -370,30 +474,7 @@ struct AccountUsage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if showsHeader {
-                HStack(spacing: 6) {
-                    Text(snapshot.account.label ?? L("Default", "Standard"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let plan = snapshot.account.plan {
-                        Text(Format.planName(plan))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    if let email = snapshot.account.email {
-                        Text(email)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(email)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-            ForEach(snapshot.windows) { window in
+            ForEach(visibleWindows) { window in
                 if snapshot.providerID == "openrouter", window.kind == .credits {
                     OpenRouterKeyUsage(window: window, totalSpend: snapshot.openRouter?.totalSpend)
                 } else if CompactQuotaRow.fits(window) {
@@ -406,10 +487,10 @@ struct AccountUsage: View {
                 SameAccountWarning(labels: sameAccountLabels, compact: true)
             }
             if snapshot.providerID == "openrouter" {
-                if !snapshot.windows.isEmpty { CardDivider().padding(.vertical, 1) }
+                if !visibleWindows.isEmpty { CardDivider().padding(.vertical, 1) }
                 OpenRouterAccountReadings(snapshot: snapshot)
             } else if let balance {
-                if !snapshot.windows.isEmpty { CardDivider().padding(.vertical, 1) }
+                if !visibleWindows.isEmpty { CardDivider().padding(.vertical, 1) }
                 MetricLine(
                     label: L("Balance", "Saldo"),
                     value: balance, detail: nil)
@@ -672,7 +753,6 @@ private struct CompactPlanRow: View {
                         : nil
                     AccountUsage(
                         snapshot: snapshot,
-                        showsHeader: false,
                         sameAccountLabels: snapshot.sameAccount(in: siblingSnapshots).map {
                             $0.account.label ?? L("Default", "Standard")
                         },

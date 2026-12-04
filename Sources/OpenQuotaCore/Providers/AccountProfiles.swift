@@ -88,6 +88,22 @@ public struct LocalAccountProfileStore: Sendable {
         return profile
     }
 
+    /// Changes only the display label; the credential path stays.
+    @discardableResult
+    public func rename(id: String, label: String) throws -> LocalAccountProfile {
+        let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedLabel.isEmpty else {
+            throw LocalAccountProfileError.invalidLabel
+        }
+        var current = try profiles()
+        guard let index = current.firstIndex(where: { $0.id == id }) else {
+            throw LocalAccountProfileError.profileNotFound
+        }
+        current[index].label = trimmedLabel
+        try save(current)
+        return current[index]
+    }
+
     public func remove(id: String) throws {
         var current = try profiles()
         guard let index = current.firstIndex(where: { $0.id == id }) else {

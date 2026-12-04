@@ -7,6 +7,17 @@ A provider login, workspace subscription, and API key are not always the same
 thing. Give independently monitored sources labels such as “Personal” and “Work”.
 Blank names get a default.
 
+To rename an account later, select it and edit **Label**, or right-click it and
+choose **Rename**. Subscriptions, API keys and local profiles can be renamed;
+clearing an API key's label shows the provider name instead. Accounts detected
+from a signed-in CLI use the CLI's own name.
+
+To change the order, drag accounts within their section, or right-click and
+choose **Move Up** or **Move Down**. Once you have reordered, the popover and
+Overview follow the list: provider cards appear in the order of their first
+account, and accounts within a card keep the list order. Until then, providers
+are listed alphabetically.
+
 ## Claude: another subscription without replacing your CLI login
 
 **Settings → Accounts → + → Claude Code** opens a three-step setup. Pick which

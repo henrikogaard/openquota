@@ -191,6 +191,21 @@ public struct SubscriptionConnectionStore: Sendable {
         try save(values)
     }
 
+    /// Changes only the display label; identity, directory and readings stay.
+    @discardableResult
+    public func rename(id: UUID, label: String) throws -> SubscriptionConnection {
+        guard let normalizedLabel = Self.validatedLabel(label) else {
+            throw SubscriptionConnectionStoreError.invalidLabel
+        }
+        var values = try connections()
+        guard let index = values.firstIndex(where: { $0.id == id }) else {
+            throw SubscriptionConnectionStoreError.connectionNotFound
+        }
+        values[index].label = normalizedLabel
+        try save(values)
+        return values[index]
+    }
+
     public func setCLIUsageCheck(_ enabled: Bool, for id: UUID) throws {
         var values = try connections()
         guard let index = values.firstIndex(where: {

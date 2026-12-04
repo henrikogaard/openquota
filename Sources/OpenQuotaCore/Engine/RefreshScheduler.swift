@@ -146,6 +146,19 @@ public actor RefreshScheduler {
         }
     }
 
+    /// Re-reads every provider's accounts and updates their identity (e.g. a
+    /// renamed label) in the store. Fetches no usage: `refreshAll` refetches
+    /// every healthy account even without `force`.
+    public func registerAccounts() async {
+        for provider in providers {
+            guard !Task.isCancelled else { return }
+            guard let found = try? await provider.accounts() else { continue }
+            for account in found {
+                await store.register(account: account.account)
+            }
+        }
+    }
+
     /// Manual refresh for one account (e.g. "Refresh" menu item).
     public func refresh(provider: any UsageProvider, account: AccountDescriptor) async {
         let id = account.account.id
