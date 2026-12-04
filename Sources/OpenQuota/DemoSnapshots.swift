@@ -15,6 +15,14 @@ enum DemoSnapshots {
                           resetsAt: Date().addingTimeInterval(320_000)),
                 ]),
             UsageSnapshot(
+                account: .init(providerID: "claude", id: "demo-claude-work", label: "Work", plan: "Max",
+                               email: "work@example.com"),
+                providerID: "claude",
+                windows: [
+                    .init(id: "week", label: "Weekly", used: 71, limit: 100, unit: "%",
+                          resetsAt: Date().addingTimeInterval(190_000)),
+                ]),
+            UsageSnapshot(
                 account: .init(providerID: "codex", id: "demo-codex", label: "ChatGPT", plan: "Plus"),
                 providerID: "codex",
                 windows: [

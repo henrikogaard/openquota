@@ -134,19 +134,21 @@ enum PopoverPreferences {
     static let showPacingKey = "showQuotaPacing"
 }
 
-/// One line per window with a meter: semantic health ring, label, reset or burn-rate pace, percent left.
-/// Windows without a meter keep QuotaRow.
-struct CompactQuotaRow: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(PopoverPreferences.showPacingKey) private var showPacing = true
+/// One meter window's burn-rate pace and the short status, help and
+/// accessibility text derived from it.
+struct QuotaWindowStatus {
     var window: UsageWindow
+    var pace: QuotaPace?
 
-    static func fits(_ window: UsageWindow) -> Bool {
-        window.fractionUsed != nil
+    init(window: UsageWindow, showPacing: Bool) {
+        self.window = window
+        self.pace = showPacing ? QuotaPace.evaluate(window: window) : nil
     }
 
-    private var pace: QuotaPace? {
-        showPacing ? QuotaPace.evaluate(window: window) : nil
+    var fractionUsed: Double { window.fractionUsed ?? 0 }
+
+    func health(_ colorScheme: ColorScheme) -> Color {
+        Tokens.healthColor(fractionUsed: fractionUsed, pace: pace, colorScheme: colorScheme)
     }
 
     private var resetShort: String? {
@@ -155,23 +157,23 @@ struct CompactQuotaRow: View {
         return Format.resetDay(window).map { "\(reset) · \($0)" } ?? reset
     }
 
-    private var resetHelp: String? {
+    var resetHelp: String? {
         guard let reset = Format.reset(window) else { return nil }
         return reset == Format.resetting ? L("Resetting now", "Nullstilles nå") : L("Resets in \(reset)", "Nullstilles om \(reset)")
     }
 
-    private var statusText: (text: String, emphasized: Bool)? {
+    var statusText: (text: String, emphasized: Bool)? {
         if case .runsOutBeforeReset(let eta) = pace {
             let short = Format.countdown(seconds: eta)
             return (L("empty in \(short)", "tom om \(short)"), true)
         }
         if let resetShort {
-            return (resetShort, (window.fractionUsed ?? 0) >= Tokens.warnThreshold)
+            return (resetShort, fractionUsed >= Tokens.warnThreshold)
         }
         return nil
     }
 
-    private var rowHelp: String {
+    var help: String {
         var parts = [Localized.windowLabel(window.label)]
         if let resetHelp { parts.append(resetHelp) }
         switch pace {
@@ -188,22 +190,88 @@ struct CompactQuotaRow: View {
         return parts.joined(separator: " · ")
     }
 
+    var accessibilityLabel: String {
+        [Localized.windowLabel(window.label),
+         L("\(Format.value(window)) left", "\(Format.value(window)) igjen"),
+         statusText?.text,
+         resetHelp].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+/// Leading account column for a provider with several accounts. Every row of
+/// an account carries the name (for alignment and VoiceOver); only the first
+/// shows it.
+struct AccountColumn {
+    static let font = Font.system(size: 12.5, weight: .medium)
+    /// Fits "Desktop"; a row with "empty in 1d 11h" at popover width has about 86pt.
+    static let maxWidth: CGFloat = 80
+
+    var name: String
+    var showsName: Bool
+    /// Shared width of the column across the card; nil until measured.
+    var width: CGFloat?
+    /// Plan and email, shown in help text instead of their own line.
+    var detail: String?
+}
+
+/// The account name cell of a multi-account row. It takes the shared column
+/// width, and only a row too full for it (long name, long pace text) truncates
+/// the name; the window label and status never give way.
+struct AccountNameCell: View {
+    var column: AccountColumn
+
     var body: some View {
-        let fraction = window.fractionUsed ?? 0
-        let health = Tokens.healthColor(fractionUsed: fraction, pace: pace, colorScheme: colorScheme)
+        Text(column.name)
+            .font(AccountColumn.font)
+            .lineLimit(1)
+            .truncationMode(column.name.contains("@") ? .middle : .tail)
+            .opacity(column.showsName ? 1 : 0)
+            .frame(minWidth: 0, maxWidth: column.width.map { min($0, AccountColumn.maxWidth) },
+                   alignment: .leading)
+            // Ahead of the row's Spacer, so the name keeps its width when it fits.
+            .layoutPriority(1)
+    }
+}
+
+/// One line per window with a meter: semantic health ring, label, reset or burn-rate pace, percent left.
+/// With an account column, the account name leads and the window label turns secondary.
+/// Windows without a meter keep QuotaRow.
+struct CompactQuotaRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(PopoverPreferences.showPacingKey) private var showPacing = true
+    var window: UsageWindow
+    var account: AccountColumn? = nil
+
+    static func fits(_ window: UsageWindow) -> Bool {
+        window.fractionUsed != nil
+    }
+
+    var body: some View {
+        let status = QuotaWindowStatus(window: window, showPacing: showPacing)
+        let health = status.health(colorScheme)
         HStack(spacing: 9) {
-            Ring(fractionUsed: fraction, pace: pace, lineWidth: 2.5)
+            Ring(fractionUsed: status.fractionUsed, pace: status.pace, lineWidth: 2.5)
                 .frame(width: 15, height: 15)
-            Text(Localized.windowLabel(window.label))
-                .font(.system(size: 12.5, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 8)
-            if let status = statusText {
-                Text(status.text)
+            if let account {
+                AccountNameCell(column: account)
+                Text(Localized.windowLabel(window.label))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            } else {
+                Text(Localized.windowLabel(window.label))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            // A multi-account row is tighter; the stack spacing still separates.
+            Spacer(minLength: account == nil ? 8 : 0)
+            if let statusText = status.statusText {
+                Text(statusText.text)
                     .font(.system(size: 11))
                     .monospacedDigit()
-                    .foregroundStyle(status.emphasized ? AnyShapeStyle(health.opacity(0.95)) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(statusText.emphasized ? AnyShapeStyle(health.opacity(0.95)) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .fixedSize()
             }
@@ -214,12 +282,10 @@ struct CompactQuotaRow: View {
                 .frame(width: Tokens.quotaValueWidth, alignment: .trailing)
         }
         .padding(.vertical, 1)
-        .help(rowHelp)
+        .contentShape(Rectangle())
+        .help([account?.detail, status.help].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([Localized.windowLabel(window.label),
-                             L("\(Format.value(window)) left", "\(Format.value(window)) igjen"),
-                             statusText?.text,
-                             resetHelp].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([account?.name, status.accessibilityLabel].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
