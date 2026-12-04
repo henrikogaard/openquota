@@ -415,7 +415,7 @@ struct AccountItem: Identifiable {
         switch kind {
         case .subscription(let connection): connection.accountID
         case .saved(let account): account.id
-        case .profile(let profile): "profile:\(profile.id)"
+        case .profile(let profile): AccountOrder.profileKey(profile.id)
         case .detected: AccountOrder.providerKey(providerID)
         case .hidden: nil
         }

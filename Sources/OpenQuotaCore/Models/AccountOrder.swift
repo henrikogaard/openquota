@@ -4,6 +4,8 @@ import Foundation
 /// account ids, or `provider:<id>` for rows that stand for a whole provider.
 public enum AccountOrder {
     public static func providerKey(_ providerID: String) -> String { "provider:\(providerID)" }
+    /// A local profile's row; its accounts' ids are hashed, so the app maps them.
+    public static func profileKey(_ profileID: String) -> String { "profile:\(profileID)" }
 
     /// Stable sort: items the order names come first, in its order (by their
     /// first key it knows); the rest follow in their existing relative order,

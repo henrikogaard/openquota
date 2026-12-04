@@ -19,6 +19,10 @@ final class AppModel {
     /// The user's account order from Settings → Accounts (`AccountOrder` keys).
     /// Empty until they first reorder; then the popover and Overview follow it.
     private(set) var accountOrder = UserDefaults.standard.stringArray(forKey: AppModel.accountOrderKey) ?? []
+    /// Local profiles' account ids are hashed from what the profile finds;
+    /// this maps them back to their sidebar row for ordering.
+    private var profileKeyByAccountID: [String: String] = [:]
+    private var orderedAccountIDs: Set<String> = []
     private(set) var codexLoginStatus: String?
     private(set) var codexLoginBusy = false
     enum SettingsTab: Hashable { case overview, accounts, history, general }
@@ -109,15 +113,30 @@ final class AppModel {
 
     /// Provider, label and id, then the user's own order on top. An account
     /// without a place of its own (e.g. a Claude Desktop card) follows its
-    /// provider's row, else goes last.
+    /// profile or provider row, else goes last.
     private func ordered(_ values: some Sequence<UsageSnapshot>) -> [UsageSnapshot] {
         let natural = values.sorted {
             ($0.providerID, $0.account.label ?? "", $0.account.id)
                 < ($1.providerID, $1.account.label ?? "", $1.account.id)
         }
         return AccountOrder.apply(accountOrder, to: natural) {
-            [$0.account.id, AccountOrder.providerKey($0.providerID)]
+            [$0.account.id, profileKeyByAccountID[$0.account.id], AccountOrder.providerKey($0.providerID)]
+                .compactMap { $0 }
         }
+    }
+
+    /// Asks each local profile which accounts it reports. Runs only when the
+    /// set of accounts changes, and reads only local credential files.
+    private func refreshProfileKeys(for accountIDs: Set<String>) async {
+        guard accountIDs != orderedAccountIDs else { return }
+        orderedAccountIDs = accountIDs
+        var map: [String: String] = [:]
+        for case let provider as ProfiledProvider in providers {
+            for account in (try? await provider.accounts()) ?? [] {
+                map[account.account.id] = AccountOrder.profileKey(provider.profile.id)
+            }
+        }
+        profileKeyByAccountID = map
     }
 
     static let accountOrderKey = "accountOrder"
@@ -134,6 +153,7 @@ final class AppModel {
         await refreshChangedStatusLineReadings()
         await store.markStale(olderThan: 300)
         let state = await store.state()
+        await refreshProfileKeys(for: Set(state.snapshots.keys))
         let updated = ordered(state.snapshots.values)
         refreshing = state.isRefreshing
         guard snapshots != updated else { return }
@@ -755,14 +775,14 @@ final class AppModel {
     enum RenameError: Error { case invalidLabel }
 
     /// Providers carry labels from their stores; reload them and re-register
-    /// accounts so cards show the new name now. Unlike `refreshNow`, this
-    /// fetches only accounts already due and never runs CLI usage checks.
+    /// accounts so cards show the new name now. Fetches no usage and runs no
+    /// CLI usage checks.
     private func labelsChanged() {
         rebuildProviders()
         let updated = providers
         Task {
             await scheduler?.setProviders(updated)
-            await scheduler?.refreshAll(force: false)
+            await scheduler?.registerAccounts()
             await pullFromStore()
         }
     }
