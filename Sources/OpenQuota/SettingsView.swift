@@ -1097,6 +1097,7 @@ struct GeneralPane: View {
     var model: AppModel
     private let loginItem = LoginItemController.shared
     private let notifications = NotificationController.shared
+    private let confetti = ConfettiController.shared
     @State private var automaticallyChecks = UpdateController.shared.automaticallyChecks
     @AppStorage(MenuBarPreferences.legacyShowsPercentKey) private var menuBarShowsPercent = true
     @AppStorage(MenuBarPreferences.displayStyleKey) private var storedStyle = ""
@@ -1113,6 +1114,8 @@ struct GeneralPane: View {
     @AppStorage(NotificationPreferences.notifyLowKey) private var notifyLowQuota = false
     @AppStorage(NotificationPreferences.lowThresholdKey) private var notifyLowThreshold = 15
     @AppStorage(NotificationPreferences.notifyResetKey) private var notifyQuotaReset = false
+    @AppStorage(ConfettiPreferences.enabledKey) private var confettiOnQuotaReset = false
+    @AppStorage(ConfettiPreferences.scopeKey) private var storedConfettiScope = ""
     @AppStorage(Localized.languageKey) private var language = ""
 
     private var selectedSnapshot: UsageSnapshot? {
@@ -1133,6 +1136,16 @@ struct GeneralPane: View {
 
     private var resolvedWindowFilter: MenuBarWindowFilter {
         .resolve(storedWindowFilter)
+    }
+
+    private var resolvedConfettiScope: QuotaResetConfettiScope {
+        .resolve(storedConfettiScope)
+    }
+
+    private var confettiScopeBinding: Binding<String> {
+        Binding(
+            get: { resolvedConfettiScope.rawValue },
+            set: { storedConfettiScope = $0 })
     }
 
     private var displayStyle: Binding<String> {
@@ -1352,6 +1365,43 @@ struct GeneralPane: View {
                 Text(L("Notifications", "Varslinger"))
             } footer: {
                 notificationsFooter
+            }
+            Section {
+                Toggle(L("Confetti when a quota resets", "Konfetti når en kvote nullstilles"), isOn: $confettiOnQuotaReset)
+                if confettiOnQuotaReset {
+                    Picker(L("Reset windows", "Nullstillingsperioder"), selection: confettiScopeBinding) {
+                        ForEach(QuotaResetConfettiScope.allCases, id: \.rawValue) { scope in
+                            Text(scope.title).tag(scope.rawValue)
+                        }
+                    }
+                    LabeledContent(L("Preview", "Forhåndsvisning")) {
+                        HStack(spacing: 6) {
+                            if resolvedConfettiScope != .weekly {
+                                Button(resolvedConfettiScope == .both
+                                       ? L("Hourly / Daily", "Time / dag")
+                                       : L("Test Confetti", "Test konfetti")) {
+                                    confetti.preview(cadence: .hourlyOrDaily)
+                                }
+                                .buttonStyle(TidegaugePillButtonStyle(compact: true))
+                            }
+                            if resolvedConfettiScope != .hourlyOrDaily {
+                                Button(resolvedConfettiScope == .both
+                                       ? L("Weekly", "Ukentlig")
+                                       : L("Test Confetti", "Test konfetti")) {
+                                    confetti.preview(cadence: .weekly)
+                                }
+                                .buttonStyle(TidegaugePillButtonStyle(compact: true))
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text(L("Celebrations", "Feiringer"))
+            } footer: {
+                Text(L("Plays a brief click-through confetti animation on screen when a weekly, 5-hour session, hourly, or daily quota resets.",
+                       "Spiller av en kort klikkgjennomtrengelig konfettianimasjon på skjermen når en ukentlig, 5-timers økt-, time- eller daglig kvote nullstilles."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section {
                 Toggle(SpendCopy.settingsToggle, isOn: Binding(

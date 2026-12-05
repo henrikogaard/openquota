@@ -156,6 +156,9 @@ final class AppModel {
         await refreshProfileKeys(for: Set(state.snapshots.keys))
         let updated = ordered(state.snapshots.values)
         refreshing = state.isRefreshing
+        if !isDemo {
+            ConfettiController.shared.evaluate(snapshots: updated, providerName: providerName(_:))
+        }
         guard snapshots != updated else { return }
         snapshots = updated
         if !isDemo {
