@@ -404,20 +404,19 @@ public struct QuotaResetConfettiEvaluator: Sendable {
                     state.armedResetsAt = nil
 
                     let elapsed = now.timeIntervalSince(armed)
-                    if elapsed <= Self.timerGraceSeconds {
+                    if elapsed <= Self.timerGraceSeconds,
+                       state.lastPercent < 99.0,
+                       let cadence = QuotaResetCadence.classify(window: window) {
                         state.celebratedResetsAt = armed
-                        if state.lastPercent < 99.0,
-                           let cadence = QuotaResetCadence.classify(window: window) {
-                            appendIfEligible(
-                                snapshot: snapshot,
-                                window: window,
-                                cadence: cadence,
-                                percentRemaining: 100,
-                                config: config,
-                                now: now,
-                                into: &events
-                            )
-                        }
+                        appendIfEligible(
+                            snapshot: snapshot,
+                            window: window,
+                            cadence: cadence,
+                            percentRemaining: 100,
+                            config: config,
+                            now: now,
+                            into: &events
+                        )
                     }
                 }
 

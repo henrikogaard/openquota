@@ -413,6 +413,10 @@ final class QuotaResetConfettiTests: XCTestCase {
         )]
         XCTAssertEqual(evaluator.evaluate(snapshots: before, config: config, now: t0), [])
 
+        // Even if the 2-second loop crosses r1 before the fresh poll arrives,
+        // the unlabeled window is not marked celebrated until the interval confirms it.
+        XCTAssertEqual(evaluator.evaluate(snapshots: before, config: config, now: r1.addingTimeInterval(1)), [])
+
         let after = [UsageSnapshot(
             account: AccountIdentity(providerID: "gemini", id: "gem@1"),
             providerID: "gemini",
