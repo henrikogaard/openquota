@@ -15,7 +15,7 @@ enum CodexUsagePricing {
 
     /// The catalog lookup Codex layers its rules on. `rates` is nil when the model cannot be priced;
     /// the other fields stay meaningful so callers can still apply their own fallback-model handling.
-    struct RateResolution {
+    struct RateResolution: Sendable {
         var rates: ModelRates?
         /// The unscaled base model whose name selects Codex's long-context and priority rules.
         var rateModel: String
@@ -29,7 +29,7 @@ enum CodexUsagePricing {
     /// entry, its already-scaled rate is retained and no second multiplier is applied.
     static func resolveRates(pricing: ModelPricing, model: String) -> RateResolution {
         let canonicalModel = pricing.canonicalName(for: model)
-        let isFastAlias = canonicalModel.hasSuffix("-fast")
+        let isFastAlias = canonicalModel.hasSuffix("-fast") && pricing.customRates(canonicalModel) == nil
         let rateModel = isFastAlias ? String(canonicalModel.dropLast("-fast".count)) : canonicalModel
         let baseRates = pricing.resolve(model: rateModel)
         return RateResolution(
@@ -67,27 +67,43 @@ enum CodexUsagePricing {
     /// Lower-level entry point for the native scanner, which resolves its own rates so it can swap in
     /// the user's selected fallback model and carry the per-event service-tier flags.
     static func cost(
-        rates: ModelRates, tokens: TokenBreakdown, model: String, fastTier: Bool, ultrafastTier: Bool = false
+        rates: ModelRates, tokens: TokenBreakdown, model: String, fastTier: Bool, ultrafastTier: Bool = false,
+        at date: Date = Date()
     ) -> Double {
-        var prepared = Prepared(rates: adjusted(rates, model: model), fastTier: fastTier || ultrafastTier)
-        if ultrafastTier, let multiplier = ultrafastMultiplier(base: datedBaseModel(model)) {
-            prepared.rates.fastMultiplier = multiplier
-        }
+        let prepared = prepare(rates: rates, model: model, fastTier: fastTier, ultrafastTier: ultrafastTier, at: date)
         return cost(prepared: prepared, tokens: tokens)
     }
 
-    static func ultrafastMultiplier(base: String) -> Double? {
-        base == "gpt-6-astra" ? 6 : nil
+    static func prepare(rates: ModelRates, model: String, fastTier: Bool, ultrafastTier: Bool, at date: Date) -> Prepared {
+        if rates.isCustom { return Prepared(rates: rates, fastTier: false) }
+        var prepared = Prepared(rates: adjusted(rates, model: model), fastTier: fastTier)
+        if ultrafastTier, let multiplier = ultrafastMultiplier(base: datedBaseModel(model), at: date) {
+            prepared.fastTier = true
+            prepared.rates.fastMultiplier = multiplier
+        }
+        return prepared
+    }
+
+    static func ultrafastMultiplier(base: String, at date: Date = Date()) -> Double? {
+        switch base {
+        case "gpt-6.2-astra", "gpt-6.2-sol":
+            // OpenAI's launch offer ends March 1, 2027 at 00:00 Pacific (08:00 UTC).
+            return date.timeIntervalSince1970 < 1_803_888_000 ? 3 : 6
+        case "gpt-6-astra", "gpt-6.1-sol": return 6
+        default: return nil
+        }
     }
 
     /// Applies every model-derived Codex adjustment in one pass so the slug is normalized once.
     private static func adjusted(_ rates: ModelRates, model: String) -> ModelRates {
+        if rates.isCustom { return rates }
         let base = datedBaseModel(model)
         var effective = rates
-        if let longContext = longContextRates(base: base) {
+        if rates.longContextThresholdTokens != 272_000, let longContext = longContextRates(base: base) {
             effective.inputAbove200kPerMillion = longContext.input
             effective.outputAbove200kPerMillion = longContext.output
             effective.cacheReadAbove200kPerMillion = longContext.cacheRead
+            effective.cacheWriteAbove200kPerMillion = rates.cacheWritePerMillion * 2
             effective.longContextThresholdTokens = 272_000
         }
         // Either the model publishes no cache discount at all, or the catalog gave no explicit
@@ -109,6 +125,7 @@ enum CodexUsagePricing {
         case "gpt-5.5", "gpt-5.5-pro": return 2.5
         case "gpt-5.4", "gpt-5.4-pro",
              "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+             "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
              "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna": return 2
         default: return rates.fastMultiplier == 1 ? 2 : rates.fastMultiplier
         }
@@ -127,7 +144,7 @@ enum CodexUsagePricing {
         case "gpt-5.4-pro": return (60, 270, 60)
         case "gpt-5.5": return (10, 45, 1)
         case "gpt-5.5-pro": return (60, 270, 60)
-        case "gpt-5.6-sol": return (8, 30, 0.8)
+        case "gpt-5.6-sol": return (10, 45, 1)
         case "gpt-5.6-terra": return (4, 18, 0.4)
         case "gpt-5.6-luna": return (0.4, 1.8, 0.04)
         // Above 272k: 2x input and cache, 1.5x output (developers.openai.com/api/docs/models/gpt-6-astra).

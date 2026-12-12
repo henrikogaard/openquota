@@ -176,3 +176,48 @@ public struct SpendModelTotal: Sendable, Identifiable {
     public var total: SpendTotal
     public var id: String { "\(provider.rawValue)|\(model)" }
 }
+
+/// The chart and the two breakdowns share the same filtered requests and clock.
+public struct UsageBreakdown: Sendable {
+    public fileprivate(set) var total = SpendTotal()
+    public fileprivate(set) var providers: [SpendProvider: SpendTotal] = [:]
+    public fileprivate(set) var times: [Date: SpendTotal] = [:]
+    public fileprivate(set) var series: [SpendBucket] = []
+    public fileprivate(set) var models: [SpendModelTotal] = []
+}
+
+extension SpendHistory {
+    public func breakdown(
+        _ range: SpendHistoryRange, now: Date = Date(), calendar: Calendar = .current
+    ) -> UsageBreakdown {
+        var result = UsageBreakdown()
+        var sums: [SpendProvider: [Date: SpendTotal]] = [:]
+        for item in buckets(range, now: now, calendar: calendar) {
+            result.total.add(item.total)
+            result.providers[item.provider, default: SpendTotal()].add(item.total)
+            result.times[item.start, default: SpendTotal()].add(item.total)
+            sums[item.provider, default: [:]][item.start, default: SpendTotal()].add(item.total)
+        }
+        result.models = topModels(range, limit: .max, now: now, calendar: calendar)
+        // Include quiet periods so a line never implies activity across a gap.
+        // Bound expansion for arbitrary dates in all-time imports.
+        if !sums.isEmpty, let start = range.start(now: now, firstDay: firstDay, calendar: calendar),
+           var date = calendar.dateInterval(of: range.granularity, for: start)?.start {
+            let end = range == .yesterday ? start : now
+            for _ in 0..<600 {
+                guard date <= end else { break }
+                if result.times[date] == nil { result.times[date] = SpendTotal() }
+                guard let next = calendar.date(byAdding: range.granularity, value: 1, to: date) else { break }
+                date = next
+            }
+        }
+        let dates = result.times.keys.sorted()
+        for provider in SpendProvider.allCases {
+            guard let values = sums[provider] else { continue }
+            result.series += dates.map { date in
+                SpendBucket(start: date, source: provider.rawValue, provider: provider, total: values[date] ?? SpendTotal())
+            }
+        }
+        return result
+    }
+}

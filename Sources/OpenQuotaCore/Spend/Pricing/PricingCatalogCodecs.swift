@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Parsers for the two public pricing feeds, plus the compact catalog format OpenUsage uses for
 /// its bundled snapshots and on-disk caches (cost fields only — the full feeds are megabytes).
@@ -14,9 +15,10 @@ enum PricingCatalogCodecs {
         }
         var entries: [String: ModelRates] = [:]
         for (key, value) in root {
-            guard let entry = value as? [String: Any],
+            guard (1...256).contains(key.utf8.count), let entry = value as? [String: Any],
                   let input = doubleValue(entry["input_cost_per_token"]),
                   let output = doubleValue(entry["output_cost_per_token"]) else { continue }
+            if let mode = entry["mode"] as? String, !["chat", "responses", "completion"].contains(mode) { continue }
             let cacheWrite = doubleValue(entry["cache_creation_input_token_cost"])
             let cacheRead = doubleValue(entry["cache_read_input_token_cost"])
             var rates = ModelRates(
@@ -26,15 +28,22 @@ enum PricingCatalogCodecs {
                 cacheReadPerMillion: (cacheRead ?? input * 0.1) * 1_000_000,
                 cacheReadIsExplicit: cacheRead != nil
             )
-            rates.inputAbove200kPerMillion = doubleValue(entry["input_cost_per_token_above_200k_tokens"]).map { $0 * 1_000_000 }
-            rates.outputAbove200kPerMillion = doubleValue(entry["output_cost_per_token_above_200k_tokens"]).map { $0 * 1_000_000 }
-            rates.cacheWriteAbove200kPerMillion = doubleValue(entry["cache_creation_input_token_cost_above_200k_tokens"]).map { $0 * 1_000_000 }
-            rates.cacheReadAbove200kPerMillion = doubleValue(entry["cache_read_input_token_cost_above_200k_tokens"]).map { $0 * 1_000_000 }
+            for threshold in [100, 200, 272] where entry["input_cost_per_token_above_\(threshold)k_tokens"] != nil {
+                func tier(_ field: String) -> Double? {
+                    doubleValue(entry["\(field)_above_\(threshold)k_tokens"]).map { $0 * 1_000_000 }
+                }
+                rates.longContextThresholdTokens = threshold * 1_000
+                rates.inputAbove200kPerMillion = tier("input_cost_per_token")
+                rates.outputAbove200kPerMillion = tier("output_cost_per_token")
+                rates.cacheWriteAbove200kPerMillion = tier("cache_creation_input_token_cost")
+                rates.cacheReadAbove200kPerMillion = tier("cache_read_input_token_cost")
+                break
+            }
             if let providerSpecific = entry["provider_specific_entry"] as? [String: Any],
                let fast = doubleValue(providerSpecific["fast"]) {
                 rates.fastMultiplier = fast
             }
-            entries[key] = rates
+            if rates.validFeedRates { entries[key] = rates }
         }
         guard !entries.isEmpty else { throw PricingCodecError.noUsableEntries }
         return PricingCatalog(entries: entries)
@@ -73,8 +82,9 @@ enum PricingCatalogCodecs {
     }
 
     private static func doubleValue(_ value: Any?) -> Double? {
-        if let number = value as? NSNumber { return number.doubleValue }
-        return nil
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, number.doubleValue >= 0 else { return nil }
+        return number.doubleValue
     }
 
     // MARK: - Compact format (bundled snapshots + disk cache)
@@ -94,6 +104,7 @@ enum PricingCatalogCodecs {
                 cacheWriteAbove200kPerMillion: model.cwa,
                 cacheReadAbove200kPerMillion: model.cra,
                 cacheReadIsExplicit: model.cre ?? true,
+                longContextThresholdTokens: model.threshold ?? 200_000,
                 fastMultiplier: model.fast ?? 1
             )
         }
@@ -114,6 +125,7 @@ enum PricingCatalogCodecs {
                 cwa: rates.cacheWriteAbove200kPerMillion,
                 cra: rates.cacheReadAbove200kPerMillion,
                 cre: rates.cacheReadIsExplicit ? nil : false,
+                threshold: rates.longContextThresholdTokens == 200_000 ? nil : rates.longContextThresholdTokens,
                 fast: rates.fastMultiplier == 1 ? nil : rates.fastMultiplier
             )
         }
@@ -140,6 +152,7 @@ enum PricingCatalogCodecs {
             /// Omitted means explicit for backward compatibility with snapshots written before the
             /// provenance bit existed. Newly compacted synthesized rates write `false`.
             var cre: Bool?
+            var threshold: Int?
             var fast: Double?
         }
 
@@ -147,6 +160,16 @@ enum PricingCatalogCodecs {
             case retrievedAt = "retrieved_at"
             case models
         }
+    }
+}
+
+extension ModelRates {
+    var validFeedRates: Bool {
+        let amounts: [Double?] = [inputPerMillion, outputPerMillion, cacheWritePerMillion, cacheReadPerMillion,
+                                  inputAbove200kPerMillion, outputAbove200kPerMillion,
+                                  cacheWriteAbove200kPerMillion, cacheReadAbove200kPerMillion]
+        return amounts.compactMap { $0 }.allSatisfy { (0...1_000_000).contains($0) }
+            && (1...100).contains(fastMultiplier) && longContextThresholdTokens > 0
     }
 }
 

@@ -2,7 +2,7 @@
 
 Enable **Estimated Spend** in the popover (with confirmation), or turn on
 **Read local AI tool usage logs** under Settings → General.
-It is off by default. Disable it there to stop scanning and clear the memory cache.
+It is off by default. Disable it there to pause scanning, imports and sync. Local history remains.
 
 This is the **API-rate value of locally recorded activity**, not the price of
 your subscription, a bill, or remaining quota. It does not predict your next
@@ -29,7 +29,7 @@ invoice or convert subscription percentages into dollars.
   `~/.gemini/antigravity-cli/conversations/*.db` (the `agy` CLI), opened
   read-only. OpenQuota also checks `ANTIGRAVITY_DATA_DIR` and the
   `userdata/providers/antigravity/*/antigravity-acp/conversations` folders
-  under the T3 home (default `~/.t3`). Each folder is its own row. Antigravity
+  under the T3 home (default `~/.t3`). Each folder is a separate source. Antigravity
   publishes no format for these; see [Antigravity](#antigravity-experimental)
   for what is confirmed and what is inferred.
 - Today, Yesterday, or 30 calendar days including today, in the Mac's time zone,
@@ -87,7 +87,7 @@ keeps what it reads in a small SQLite database,
 
 A **source** is the provider, the CLI home the log came from, and for Claude
 the app that wrote it (Claude Code's `entrypoint`: CLI, Claude Desktop, Agent
-SDK, …). History shows each source with the email of the matching connection
+SDK, …). The Usage filter shows each source with the email of the matching connection
 when known. Claude Desktop signs in separately, so its usage is not given the
 CLI folder's email.
 
@@ -130,12 +130,20 @@ LiteLLM/models.dev snapshots and supplement, from
 The MIT notice is shipped in the pricing resource bundle as `OpenUsage-LICENSE.txt`.
 Compressed logs are read with [Zstandard](https://github.com/facebook/zstd)
 (BSD licence), built from source by SwiftPM and linked into the app.
-The upstream supplement snapshot is dated **2026-09-30**, with targeted
-OpenQuota additions checked on **2026-11-13** for Fable 5.2, Haiku 5.5 and
-Gemini 4 Hydrogen. The catalogs include their own
-retrieval timestamps. Prices are bundled snapshots, updated by an app update;
-this version does not download live pricing or maintain historical tariffs.
-They represent the bundled API rates, even for older requests.
+The app bundles offline prices, including the [recent GPT rates](https://developers.openai.com/api/docs/pricing),
+[Gemini 4 Neon](https://aistudio.google.com/docs/pricing#gemini-4-neon) and
+[Sonnet 5.5](https://platform.claude.com/docs/en/about-claude/pricing).
+In **Usage**, the dollar button opens the optional daily price update setting.
+It defaults off. When enabled, the scanner downloads the public LiteLLM
+catalog from GitHub at most once per day. It sends no usage or model names.
+If the update fails, the last usable catalog or bundled prices remain available.
+
+Select a model in Breakdown to set local flat rates per million tokens,
+use another model’s rates as an alias, or restore catalog pricing.
+A price change recalculates retained requests on the next scan. Older daily
+totals without request details stay as saved. Cache savings estimate the
+difference between standard input and cache-read rates for known models.
+The scanner does not maintain historical tariffs.
 
 1. A valid recorded Claude `costUSD` wins, including zero. It is labeled
    **Log-reported**, not verified billing data.
@@ -227,7 +235,7 @@ per-model rows.
   same or smaller size restart from the beginning.
 - Only regular `.jsonl` files (and `.jsonl.zst` for Codex) under the selected Claude and Codex log roots,
   `events.jsonl` under Copilot's, `meta.json` under Vibe's (16 MiB at most),
-  `.db` files under Antigravity's two conversations folders (app and CLI),
+  `.db` files under Antigravity's supported conversation folders (app and CLI),
   and OpenCode's one database are read; symlinks inside them are skipped.
   OpenCode's folder is never walked. Credentials, settings and other files
   are ignored.
@@ -243,7 +251,7 @@ per-model rows.
   than what is actually read.
   Daily totals are then rebuilt only for the days the pass touched.
 - Exceeding a limit shows **Partial total**. It does not quietly claim zero
-  spend. Old cache entries and removed sources/files are dropped.
+  spend. Saved totals survive the removal of the original logs.
 
 The demo displays fixed synthetic values and does not read local logs.
 
@@ -313,19 +321,14 @@ boundaries (including daylight saving).
 
 ## Short ranges and missing prices
 
-History includes Today, Yesterday and Last 7 Days, alongside the existing longer
-ranges. Days follow this Mac's local calendar; Last 7 Days includes today plus
-six earlier days. Single-day charts are daily totals, not hourly activity.
-At narrow Settings widths, the range selector uses a menu so all options remain
-accessible. The compact Estimated Spend card also offers 7 Days.
-
-Models without known prices still contribute token counts, but not dollar
-value. History warns about those exclusions and about unreadable log records.
-When an app update adds a missing rate, retained previously unpriced request
-records are repriced on the next scan, even if their logs have not changed.
-This preserves deduplication and does not delete history. Already pruned request
-records cannot be reconstructed from daily token aggregates alone, so their
-saved totals are retained.
+**Usage → Tokens** opens at the past 24 hours. This window covers requests
+from the last 86,400 seconds as of the scan and groups them by local hour.
+Partial hours at each end can yield 25 buckets. Calendar ranges follow this
+Mac’s time zone. The chart, token mix and sortable breakdown follow the
+same provider, Mac and source filters. A source can span accounts. Only
+identifiable sessions enter session counts. Missing prices affect dollar
+totals, while token totals still include those requests. **Limits** shows
+account readings independently of the usage filters.
 
 The targeted rate additions use the published [Fable 5.2 rates](https://platform.claude.com/docs/en/models/fable-5-2/overview),
 [Fable fast pricing](https://platform.claude.com/docs/en/build-with-claude/fast-mode),

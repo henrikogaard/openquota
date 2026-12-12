@@ -6,6 +6,7 @@ import OpenQuotaCore
 /// Estimated electricity, CO2e and cooling water behind the saved token
 /// totals. Every figure is an estimate with a range, never a measurement.
 struct FootprintView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let history: SpendHistory
     let range: SpendHistoryRange
     @AppStorage("footprintGrid") private var gridID = FootprintGrid.standard.id
@@ -146,7 +147,7 @@ struct FootprintView: View {
                     ForEach(rows) { row in
                         GridRow {
                             HStack(spacing: 6) {
-                                Circle().fill(HistoryPane.color(row.provider)).frame(width: 6, height: 6)
+                                Circle().fill(SpendPanel.tileAccent(row.provider, colorScheme: colorScheme)).frame(width: 6, height: 6)
                                 Text(row.model.isEmpty ? L("Unknown", "Ukjent") : row.model)
                                     .fontWeight(.medium)
                                     .lineLimit(1).truncationMode(.middle)

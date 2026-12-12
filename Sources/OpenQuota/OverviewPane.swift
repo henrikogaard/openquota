@@ -156,15 +156,10 @@ struct OverviewPane: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 4) {
-                Text(L("Tightest Quota", "Strammeste kvote"))
+                Text(L("Tightest Quota", "Strammeste kvote")).fixedSize()
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(tint)
                 Spacer()
-                let count = model.snapshots.count
-                Text(count == 1 ? L("1 account", "1 konto") : L("\(count) accounts", "\(count) kontoer"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
                 Button(action: onOpenAccounts) {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -221,13 +216,16 @@ struct OverviewPane: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 4) {
-                Text(L("Spend Today", "Forbruk i dag"))
+                Text(L("Spend Today", "Forbruk i dag")).fixedSize()
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(amber)
                 Spacer()
-                Text(SpendCopy.thisMac)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    Text(SpendCopy.thisMac)
+                        .fixedSize().font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Color.clear.frame(width: 0, height: 0)
+                }
                 Button(action: onOpenHistory) {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -244,7 +242,7 @@ struct OverviewPane: View {
                         .font(.system(size: 28, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.55)
                     if isIncomplete, let warning {
                         partialSpendBadge(warning: warning)
                     }
@@ -254,7 +252,7 @@ struct OverviewPane: View {
                     todaySplitBar(hasWarning: warning != nil)
                 }
                 if let warning {
-                    spendWarningCallout(warning)
+                    spendWarningCallout(warning, total: total)
                 } else if !hasReading {
                     Text(SpendCopy.notBill)
                         .font(.system(size: 11.5))
@@ -275,34 +273,29 @@ struct OverviewPane: View {
 
     @ViewBuilder private func todaySplitBar(hasWarning: Bool) -> some View {
         let totals = model.spend.providerTotals(period: .today)
-        let shares = SpendProvider.allCases
-            .map { ($0, totals[$0]?.dollars ?? 0) }
-            .filter { $0.1 > 0 }
-        if !shares.isEmpty || !hasWarning {
-            VStack(alignment: .leading, spacing: 6) {
-                SpendSplitBar(shares: shares)
-                HStack(spacing: 10) {
-                    ForEach(shares.prefix(2), id: \.0) { provider, dollars in
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme))
-                                .frame(width: 5.5, height: 5.5)
-                            Text(HistoryPane.name(provider))
-                                .foregroundStyle(.secondary)
-                            Text(dollars.formatted(.currency(code: "USD")))
-                                .fontWeight(.medium)
-                                .monospacedDigit()
-                        }
-                        .font(.system(size: 11))
-                        .lineLimit(1)
-                    }
-                    if shares.isEmpty {
-                        Text(SpendCopy.notBill)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+        let providers = totals.keys.sorted { (totals[$0]?.dollars ?? 0) > (totals[$1]?.dollars ?? 0) }
+        let shares = providers.map { ($0, totals[$0]?.dollars ?? 0) }.filter { $0.1 > 0 }
+        if !shares.isEmpty { SpendSplitBar(shares: shares) }
+        if providers.isEmpty && !hasWarning {
+            Text(SpendCopy.notBill).font(.caption).foregroundStyle(.secondary)
+        } else {
+            VStack(spacing: 4) {
+                ForEach(providers.prefix(3), id: \.self) { provider in
+                    if let value = totals[provider] {
+                        HStack(spacing: 5) {
+                            Circle().fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme)).frame(width: 6, height: 6)
+                            Text(HistoryPane.name(provider)).foregroundStyle(.secondary)
+                            Spacer(minLength: 2)
+                            Text(value.pricedEvents == 0 && value.unpricedEvents > 0 ? "—" : value.dollars.formatted(.currency(code: "USD")))
+                                .monospacedDigit().fontWeight(.medium)
+                        }.lineLimit(1)
                     }
                 }
-            }
+                if providers.count > 3 {
+                    Button(L("Show all \(providers.count) in Usage", "Vis alle \(providers.count) under Bruk"), action: onOpenHistory)
+                        .buttonStyle(.link)
+                }
+            }.font(.system(size: 11))
         }
     }
 
@@ -319,13 +312,16 @@ struct OverviewPane: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 4) {
-                Text(L("30-Day Spend", "Forbruk 30 dager"))
+                Text(L("30-Day Spend", "Forbruk 30 dager")).fixedSize()
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(purple)
                 Spacer()
-                Text(L("API value", "API-verdi"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    Text(L("API value", "API-verdi"))
+                        .fixedSize().font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Color.clear.frame(width: 0, height: 0)
+                }
                 Button(action: onOpenHistory) {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -342,7 +338,7 @@ struct OverviewPane: View {
                         .font(.system(size: 28, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.55)
                     if isIncomplete, let warning {
                         partialSpendBadge(warning: warning)
                     }
@@ -353,7 +349,7 @@ struct OverviewPane: View {
                         .frame(height: 28)
                 }
                 if let warning {
-                    spendWarningCallout(warning)
+                    spendWarningCallout(warning, total: total)
                 } else if series == nil {
                     Text(SpendCopy.notBill)
                         .font(.system(size: 11.5))
@@ -394,7 +390,7 @@ struct OverviewPane: View {
         .accessibilityLabel(message)
     }
 
-    private func spendWarningCallout(_ warning: SpendReadingWarning) -> some View {
+    private func spendWarningCallout(_ warning: SpendReadingWarning, total: SpendTotal) -> some View {
         let isAlert: Bool
         switch warning {
         case .pricingUnavailable, .partial, .unpricedEvents:
@@ -404,7 +400,7 @@ struct OverviewPane: View {
         }
         return NoticeCallout(
             icon: isAlert ? "exclamationmark.triangle" : "info.circle",
-            text: SpendCopy.message(for: warning),
+            text: SpendCopy.diagnostic(warning, summary: model.spend, total: total),
             tint: isAlert ? .orange : .secondary
         )
     }
