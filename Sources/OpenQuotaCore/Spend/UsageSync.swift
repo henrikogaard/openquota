@@ -108,11 +108,17 @@ public struct UsageSync: Sendable, Hashable {
         return (batch.id, batch.name, try batch.records.map { try $0.event(device: batch.id, day: day) })
     }
 
-    private func fileName(day: Int, id: UUID) -> String { "openquota-\(day)-\(id.uuidString).json" }
+    fileprivate func fileName(day: Int, id: UUID) -> String { "openquota-\(day)-\(id.uuidString).json" }
 }
 
 public struct UsageTimeline: Sendable {
     public var history = SpendHistory()
+    /// Per-computer views include requests also seen elsewhere. Only history
+    /// can be used to calculate a combined total.
+    public var byDevice: [UUID: SpendHistory] = [:]
+    public var received: [UUID: Date] = [:]
+    public var missing: [UUID: Int] = [:]
+    public var duplicates = 0
     public var devices: [UUID: String] = [:]
     public var unavailableFiles = 0
     public var localOnlyDays = 0
@@ -132,6 +138,8 @@ extension LocalSpendScanner {
         var signatures: [URL: Signature]
         var devices: [UUID: String]
         var rows: [SpendDay]
+        var reported: [SpendDay]
+        var duplicates: Int
     }
 
     public func timeline(sync: UsageSync?, now: Date = Date(), calendar: Calendar = .current) throws -> UsageTimeline {
@@ -139,6 +147,11 @@ extension LocalSpendScanner {
         let rates = try pricing ?? ModelPricing.bundled()
         var report = UsageTimeline()
         let cutoff = now.addingTimeInterval(-86400)
+        let prior = cutoff.addingTimeInterval(-86400)
+        func hourly(_ events: [SpendEvent], previous: Bool) -> [SpendDay] {
+            let window = events.filter { previous ? ($0.timestamp >= prior && $0.timestamp < cutoff) : $0.timestamp >= cutoff }
+            return Self.aggregate(window, pricing: rates, calendar: calendar, hourly: true)
+        }
         var local = try Self.loadDays(db, calendar: calendar)
         if sync != lastSync || calendar != syncCalendar {
             partitions.removeAll()
@@ -147,9 +160,10 @@ extension LocalSpendScanner {
         }
         guard let sync else {
             let recent = try Self.readEvents(db, predicate: "ts >= ?1 AND ts <= ?2",
-                                             arguments: [cutoff.timeIntervalSince1970, now.timeIntervalSince1970])
-            let hours = Self.aggregate(Self.deduplicate(recent), pricing: rates, calendar: calendar, hourly: true)
-            report.history = SpendHistory(days: local, calendar: calendar, hours: hours)
+                                             arguments: [prior.timeIntervalSince1970, now.timeIntervalSince1970])
+            let unique = Self.deduplicate(recent)
+            report.history = SpendHistory(days: local, calendar: calendar, hours: hourly(unique, previous: false),
+                                          previousHours: hourly(unique, previous: true))
             return report
         }
         let fm = FileManager.default
@@ -207,12 +221,26 @@ extension LocalSpendScanner {
         local = local.filter { $0.date < start || isFrozen($0.date, $0.provider) }
         for i in local.indices { local[i].device = sync.id }
         report.devices[sync.id] = sync.name
-        var hours = [SpendDay]()
+        var reported = local
+        var hours = [SpendDay](), previous = [SpendDay]()
+        var deviceHours = [SpendDay](), devicePrevious = [SpendDay]()
+        var receipts: [UUID: [Int: Signature]] = [:]
+        func observe(_ signatures: [URL: Signature], day: Int, devices: [UUID: String]) {
+            for (url, value) in signatures {
+                let file = url.deletingPathExtension().lastPathComponent
+                if let id = UUID(uuidString: String(file.suffix(36))), devices[id] != nil {
+                    receipts[id, default: [:]][day] = value
+                }
+            }
+        }
         for day in first...last {
             try Task.checkCancellation()
             let signatures = files[day] ?? [:]
-            if day > first, day < last - 1, let cached = partitions[day], cached.signatures == signatures {
+            if day > first, day < last - 2, let cached = partitions[day], cached.signatures == signatures {
                 local += cached.rows
+                reported += cached.reported
+                report.duplicates += cached.duplicates
+                observe(signatures, day: day, devices: cached.devices)
                 report.devices.merge(cached.devices) { _, new in new }
                 continue
             }
@@ -238,20 +266,67 @@ extension LocalSpendScanner {
             // The same winner on each computer, regardless of delivery order.
             let ordered = batches.keys.sorted { $0.uuidString < $1.uuidString }
             events = ordered.flatMap { batches[$0] ?? [] }
-            let merged = Self.deduplicate(events).filter {
-                $0.timestamp >= start && $0.timestamp <= now && !isFrozen($0.timestamp, $0.provider)
+            func active(_ event: SpendEvent) -> Bool {
+                event.timestamp >= start && event.timestamp <= now && !isFrozen(event.timestamp, event.provider)
             }
-            if merged.contains(where: { $0.device == UsageSync.shared }) { devices[UsageSync.shared] = "" }
+            let merged = Self.deduplicate(events).filter(active)
+            let duplicates = merged.count { $0.device == UsageSync.shared }
+            if duplicates > 0 { devices[UsageSync.shared] = "" }
             let rows = Self.aggregate(merged, pricing: rates, calendar: calendar)
+            let copies = duplicates == 0 ? merged : ordered.flatMap { Self.deduplicate(batches[$0] ?? []).filter(active) }
+            let perMac = duplicates == 0 ? rows : Self.aggregate(copies, pricing: rates, calendar: calendar)
             local += rows
+            reported += perMac
+            report.duplicates += duplicates
+            observe(signatures, day: day, devices: devices)
             report.devices.merge(devices) { _, new in new }
-            if day >= last - 1 {
-                hours += Self.aggregate(merged.filter { $0.timestamp >= cutoff }, pricing: rates, calendar: calendar, hourly: true)
+            if day >= last - 2 {
+                let current = hourly(merged, previous: false)
+                let earlier = hourly(merged, previous: true)
+                hours += current
+                previous += earlier
+                deviceHours += duplicates == 0 ? current : hourly(copies, previous: false)
+                devicePrevious += duplicates == 0 ? earlier : hourly(copies, previous: true)
             } else if before == report.unavailableFiles {
-                partitions[day] = CachedPartition(signatures: signatures, devices: devices, rows: rows)
+                partitions[day] = CachedPartition(signatures: signatures, devices: devices, rows: rows,
+                                                  reported: perMac, duplicates: duplicates)
             }
         }
-        report.history = SpendHistory(days: local, calendar: calendar, hours: hours)
+        report.history = SpendHistory(days: local, calendar: calendar, hours: hours, previousHours: previous)
+        let groups = Dictionary(grouping: reported, by: \.device)
+        for id in report.devices.keys where id != UsageSync.shared {
+            report.byDevice[id] = SpendHistory(days: groups[id] ?? [], calendar: calendar,
+                hours: deviceHours.filter { $0.device == id }, previousHours: devicePrevious.filter { $0.device == id })
+        }
+        // Record only successful reads. Reopening the app, a missing file or
+        // an old date aging out must never look like a new contribution.
+        let folder = Self.fingerprint(sync.folder.standardizedFileURL.path)
+        let names = Set(urls.map(\.lastPathComponent))
+        let lookup = try db.prepare("SELECT day,id,signature,received FROM peer_receipts WHERE folder = ?1 AND day BETWEEN ?2 AND ?3")
+        let save = try db.prepare("INSERT OR REPLACE INTO peer_receipts VALUES (?1, ?2, ?3, ?4, ?5)")
+        func signature(_ value: Signature) -> String {
+            "\(value.modified.timeIntervalSince1970):\(value.bytes):\(value.inode ?? 0)"
+        }
+        try db.transaction {
+            try db.prepare("DELETE FROM peer_receipts WHERE day < ?1").run([first])
+            try lookup.forEach([folder, first, last]) { row in
+                let day = row.int(0)
+                guard let id = UUID(uuidString: row.string(1)) else { return }
+                let file = sync.fileName(day: day, id: id)
+                if !names.contains(file), !names.contains(".\(file).icloud") {
+                    report.unavailableFiles += 1
+                    report.missing[id, default: 0] += 1
+                }
+                report.received[id] = max(Date(timeIntervalSince1970: row.double(3)), report.received[id] ?? .distantPast)
+                if let read = receipts[id]?[day], signature(read) == row.string(2) { receipts[id]?[day] = nil }
+            }
+            for (id, days) in receipts where !days.isEmpty {
+                for (day, metadata) in days {
+                    try save.run([folder, day, id.uuidString, signature(metadata), now.timeIntervalSince1970])
+                }
+                report.received[id] = now
+            }
+        }
         return report
     }
 }

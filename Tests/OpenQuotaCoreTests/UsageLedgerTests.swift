@@ -2,6 +2,24 @@ import XCTest
 @testable import OpenQuotaCore
 
 final class UsageLedgerTests: XCTestCase {
+    func testPricingCoverageUsesTokensEvenWithMixedCostsForOneModel() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date()
+        let stamp = now.addingTimeInterval(-10).ISO8601Format()
+        let rows = """
+        {"id":"a","model":"unknown","timestamp":"\(stamp)","inputTokens":5,"costUSD":0.5}
+        {"id":"b","model":"unknown","timestamp":"\(stamp)","inputTokens":2,"cacheReadTokens":13}
+        """
+        try Data((rows + "\n").utf8).write(to: root.appendingPathComponent("cursor.jsonl"))
+        let db = root.appendingPathComponent("usage.sqlite")
+        _ = await LocalSpendScanner(databaseURL: db).scan(sources: [], now: now, importFolder: root)
+        let saved = await LocalSpendScanner(databaseURL: db).savedDays()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(saved.first?.total.pricingCoverage, 0.25)
+    }
+
     func testManagedProfilesAndExtraRoots() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -34,6 +52,7 @@ final class UsageLedgerTests: XCTestCase {
         """)
         let days = await LocalSpendScanner(databaseURL: url).savedDays()
         XCTAssertEqual(days.first?.total.tokens, 9)
+        XCTAssertEqual(days.first?.total.pricingCoverage, 1)
         try db.setUserVersion(999)
         let newer = await LocalSpendScanner(databaseURL: url).savedDays()
         XCTAssertTrue(newer.isEmpty)

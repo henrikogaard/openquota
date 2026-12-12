@@ -83,7 +83,7 @@ public actor LocalSpendScanner {
         var appends: Bool { offset > 0 }
     }
 
-    private static let schemaVersion = 5
+    private static let schemaVersion = 6
 
     private let limits: Limits
     private let databaseURL: URL?
@@ -325,7 +325,7 @@ public actor LocalSpendScanner {
         if let database { return database }
         let database = try SQLiteDatabase(url: databaseURL)
         let version = database.userVersion
-        guard [0, 4, Self.schemaVersion].contains(version) else { throw CocoaError(.fileReadUnsupportedScheme) }
+        guard [0, 4, 5, Self.schemaVersion].contains(version) else { throw CocoaError(.fileReadUnsupportedScheme) }
         if version == 0 {
             try database.execute("PRAGMA auto_vacuum = INCREMENTAL")
             try database.transaction {
@@ -365,6 +365,17 @@ public actor LocalSpendScanner {
                     CREATE TABLE dirty(day TEXT PRIMARY KEY);
                     CREATE TABLE price_revision(value TEXT);
                     UPDATE files SET state = 'rescan', offset = 0, parser = NULL;
+                    """)
+                try database.setUserVersion(5)
+            }
+        }
+        if database.userVersion == 5 {
+            try database.transaction {
+                try database.execute("""
+                    ALTER TABLE days ADD COLUMN unpriced_tokens INTEGER;
+                    INSERT OR IGNORE INTO dirty SELECT DISTINCT day FROM events;
+                    CREATE TABLE peer_receipts(folder INTEGER, day INTEGER, id TEXT, signature TEXT, received REAL,
+                                              PRIMARY KEY(folder, day, id));
                     """)
                 try database.setUserVersion(Self.schemaVersion)
             }
@@ -491,8 +502,8 @@ public actor LocalSpendScanner {
         let deleteSourceDay = try database.prepare("DELETE FROM days WHERE day = ?1 AND source = ?2")
         let insert = try database.prepare("""
             INSERT OR REPLACE INTO days(day, provider, source, model, estimated, recorded, priced, unpriced,
-                input, cache_write, cache_read, output, savings, sessions)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                input, cache_write, cache_read, output, savings, sessions, unpriced_tokens)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             """)
         for day in days {
             var pruned = Set<String>()
@@ -507,7 +518,7 @@ public actor LocalSpendScanner {
                 try insert.run([
                     day, total.provider.rawValue, total.source, total.model, t.estimatedUSD, t.recordedUSD,
                     t.pricedEvents, t.unpricedEvents, t.inputTokens, t.cacheWriteTokens, t.cacheReadTokens,
-                    t.outputTokens, t.savingsUSD, t.sessions.sorted().map(String.init).joined(separator: ","),
+                    t.outputTokens, t.savingsUSD, t.sessions.sorted().map(String.init).joined(separator: ","), t.unpricedTokens,
                 ])
             }
         }
@@ -527,7 +538,7 @@ public actor LocalSpendScanner {
         var days: [SpendDay] = []
         try database.prepare("""
             SELECT day, provider, source, model, estimated, recorded, priced, unpriced, input, cache_write,
-                cache_read, output, savings, sessions FROM days ORDER BY day
+                cache_read, output, savings, sessions, unpriced_tokens FROM days ORDER BY day
             """).forEach { row in
             guard let date = SpendHistory.date(row.string(0), calendar: calendar),
                   let provider = SpendProvider(rawValue: row.string(1)) else { return }
@@ -541,6 +552,7 @@ public actor LocalSpendScanner {
             total.cacheReadTokens = row.int(10)
             total.outputTokens = row.int(11)
             total.savingsUSD = row.double(12)
+            total.restoreCoverage(row.isNull(14) ? nil : row.int(14))
             total.sessions = Set(row.string(13).split(separator: ",").compactMap { Int($0) })
             days.append(SpendDay(date: date, provider: provider, source: row.string(2), model: row.string(3), total: total))
         }
@@ -935,7 +947,11 @@ public actor LocalSpendScanner {
                 }
                 if let cost { total.estimatedUSD += cost }
             }
-            if cost != nil { total.pricedEvents += 1 } else { total.unpricedEvents += 1 }
+            if cost != nil { total.pricedEvents += 1 }
+            else {
+                total.unpricedEvents += 1
+                total.unpricedTokens = total.tokens
+            }
             days[event.provider, default: [:]][day, default: SpendTotal()].add(total)
         }
         return SpendProvider.allCases.flatMap { provider in
