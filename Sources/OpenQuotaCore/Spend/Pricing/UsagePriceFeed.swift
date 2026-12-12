@@ -78,13 +78,20 @@ actor UsagePriceFeed {
         // Keep curated tiers if the public feed has only a partial entry.
         for (key, base) in bundled.supplement.pricing {
             let id = key.hasPrefix("gemini-") ? "gemini/" + key : key
-            guard var entry = catalog.entries[id], entry.cacheReadIsExplicit,
-                  base.inputAbove200kPerMillion == nil || entry.inputAbove200kPerMillion != nil else { continue }
+            guard var entry = catalog.entries[id], entry.cacheReadIsExplicit else { continue }
+            let tiers: [KeyPath<ModelRates, Double?>] = [
+                \.inputAbove200kPerMillion, \.outputAbove200kPerMillion,
+                \.cacheReadAbove200kPerMillion, \.cacheWriteAbove200kPerMillion,
+            ]
+            guard tiers.allSatisfy({ tier in
+                base[keyPath: tier] == nil || (entry.longContextThresholdTokens == base.longContextThresholdTokens
+                    && entry[keyPath: tier] != nil)
+            }) else { continue }
             if entry.fastMultiplier == 1 { entry.fastMultiplier = base.fastMultiplier }
             supplement.pricing[key] = entry
         }
         return ModelPricing(supplement: supplement, primary: bundled.primary.merging(catalog),
-                            secondary: bundled.secondary, revision: bundled.revision + UsagePrices.fingerprint(data))
+                            secondary: bundled.secondary, revision: bundled.revision + "/tiers-v2" + UsagePrices.fingerprint(data))
     }
 
     private static func download() async throws -> Data {

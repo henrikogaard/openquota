@@ -118,6 +118,34 @@ final class UsagePricesTests: XCTestCase {
         XCTAssertEqual(original.revision, bundled.revision)
     }
 
+    func testPartialOrIncompatibleFeedTiersCannotReplaceCuratedRates() async throws {
+        let model = "gpt-6.2-astra"
+        let base = try XCTUnwrap(ModelPricing.bundled().resolve(model: model))
+        var prices = UsagePrices()
+        prices.automaticUpdates = true
+        for (threshold, complete) in [(272, false), (200, true), (272, true)] {
+            let suffix = "_above_\(threshold)k_tokens"
+            var entry = ["input_cost_per_token": 9e-6, "output_cost_per_token": 41e-6,
+                         "cache_read_input_token_cost": 0.5e-6, "cache_creation_input_token_cost": 11e-6,
+                         "input_cost_per_token" + suffix: 18e-6]
+            if complete {
+                entry["output_cost_per_token" + suffix] = 65e-6
+                entry["cache_read_input_token_cost" + suffix] = 1e-6
+                entry["cache_creation_input_token_cost" + suffix] = 22e-6
+            }
+            let payload = try JSONSerialization.data(withJSONObject: [model: entry])
+            let feed = UsagePriceFeed(cacheURL: nil) { payload }
+            let refreshed = await feed.resolve(prices)
+            let rates = try XCTUnwrap(refreshed.resolve(model: model))
+            if threshold == 272 && complete {
+                XCTAssertEqual(rates.inputPerMillion, 9)
+                XCTAssertEqual(rates.outputAbove200kPerMillion, 65)
+            } else {
+                XCTAssertTrue(rates == base, "Curated tier was replaced for \(threshold)k, complete = \(complete)")
+            }
+        }
+    }
+
     func testOptInDailyRefreshOfflineCacheAndRevisions() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
