@@ -2,6 +2,32 @@ import Foundation
 
 public enum SpendProvider: String, CaseIterable, Sendable, Codable {
     case claude, codex, opencode, vibe, copilot, antigravity
+    case gemini, grok, devin, cursor, mistral
+    case mistralVibeCLI = "mistral-vibe-cli"
+    case opencodeConsole = "opencode-console"
+    case opencodeGo = "opencode-go"
+    case amp, kiro, augment
+    case openrouter, requesty, deepseek, moonshot, zai, elevenlabs, minimax, synthetic
+    case kilo, venice, openai, anthropic, warp, perplexity, clinepass
+    case vercelAIGateway = "vercel-ai-gateway"
+    case atlascloud, poe, zenmux, devpass, v0, codebuff
+    case custom
+
+    /// Group by provider only. Neither a CLI log nor a shared import identifies a paying account.
+    public var coverageProviderID: String? {
+        switch self {
+        case .vibe: Self.mistralVibeCLI.rawValue // Preserve the existing database key for Vibe sessions.
+        case .custom: nil
+        default: rawValue
+        }
+    }
+
+    public var hasLocalReader: Bool {
+        switch self {
+        case .claude, .codex, .opencode, .vibe, .copilot, .antigravity: true
+        default: false
+        }
+    }
 }
 
 public enum SpendPeriod: String, CaseIterable, Sendable {
@@ -91,7 +117,9 @@ public struct SpendDay: Sendable {
     public let source: String
     public let model: String
     public var total: SpendTotal
-    public init(date: Date, provider: SpendProvider, source: String = "", model: String = "", total: SpendTotal) {
+    public var device: UUID?
+    public init(date: Date, provider: SpendProvider, source: String = "", model: String = "", total: SpendTotal, device: UUID? = nil) {
+        self.device = device
         self.date = date
         self.provider = provider
         self.source = source
@@ -143,6 +171,7 @@ public enum SpendReadingWarning: Equatable, Sendable {
 }
 
 public struct SpendSummary: Sendable {
+    public var importUnavailable = false
     public var days: [SpendDay] = []
     public var scannedAt: Date?
     public var isPartial = false
@@ -192,6 +221,18 @@ public struct SpendSummary: Sendable {
                 && (provider == nil || $0.provider == provider)
         }.reduce(into: SpendTotal()) { sum, day in sum.add(day.total) }
     }
+
+    /// Build the chart and legend in one pass, regardless of how many tools support import.
+    public func providerTotals(
+        period: SpendPeriod, now: Date = Date(), calendar: Calendar = .current
+    ) -> [SpendProvider: SpendTotal] {
+        let interval = period.interval(now: now, calendar: calendar)
+        var totals: [SpendProvider: SpendTotal] = [:]
+        for day in days where day.date >= interval.start && day.date < interval.end {
+            totals[day.provider, default: SpendTotal()].add(day.total)
+        }
+        return totals
+    }
 }
 
 /// A directory is a local source, never proof of which subscription paid for its history.
@@ -209,7 +250,7 @@ public struct SpendLogSource: Sendable, Hashable {
         switch provider {
         case .claude, .codex, .copilot, .antigravity: directory.deletingLastPathComponent().path
         case .vibe: directory.deletingLastPathComponent().deletingLastPathComponent().path
-        case .opencode: directory.path
+        default: directory.path
         }
     }
 
@@ -292,6 +333,7 @@ struct SpendEvent: Sendable {
     /// `SpendSource.key`, set by the scanner from the file's folder and `client`.
     var source = ""
     var sessionID: String? = nil
+    var device: UUID? = nil
 }
 
 extension ModelPricing {

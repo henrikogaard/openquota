@@ -34,7 +34,8 @@ public actor LocalSpendScanner {
         var folder: String
         var size: Int
         var modified: Date
-        var key: String { "\(provider.rawValue):\(url.path)" }
+        var isImport = false
+        var key: String { "\(provider.rawValue):\(isImport ? "import:" : "")\(url.path)" }
         /// Codex compresses older rollouts to `.jsonl.zst`.
         var compressed: Bool { url.pathExtension == "zst" }
     }
@@ -86,7 +87,10 @@ public actor LocalSpendScanner {
 
     private let limits: Limits
     private let databaseURL: URL?
-    private var pricing: ModelPricing?
+    var pricing: ModelPricing?
+    var lastSync: UsageSync?
+    var syncCalendar: Calendar?
+    var partitions: [Int: CachedPartition] = [:]
     private var database: SQLiteDatabase?
 
     /// `databaseURL` nil keeps the database in memory (tests).
@@ -104,6 +108,7 @@ public actor LocalSpendScanner {
     /// Deletes everything read so far: files, requests and daily totals.
     public func deleteAll() {
         database = nil
+        partitions.removeAll()
         if let databaseURL {
             for suffix in ["", "-wal", "-shm"] {
                 try? FileManager.default.removeItem(at: URL(fileURLWithPath: databaseURL.path + suffix))
@@ -121,7 +126,8 @@ public actor LocalSpendScanner {
     /// first, taking turns between providers) until the budget runs out, and
     /// updates the daily totals for the days they touch. Call again while
     /// `pendingFiles` is above zero to continue.
-    public func scan(sources: [SpendLogSource], now: Date = Date(), calendar: Calendar = .current) -> SpendSummary {
+    public func scan(sources: [SpendLogSource], now: Date = Date(), calendar: Calendar = .current,
+                     importFolder: URL? = nil) -> SpendSummary {
         let start = ContinuousClock.now
         var result = SpendSummary()
         result.scannedAt = now
@@ -142,8 +148,19 @@ public actor LocalSpendScanner {
         // short, or a read cancelled). Old requests are then kept, because a
         // log read later must still find them to be counted once.
         var incomplete = false
-        let files = discover(sources, known: known, start: start, partial: &result.isPartial,
+        var files = discover(sources, known: known, start: start, partial: &result.isPartial,
                              deferred: &deferred, cutShort: &incomplete)
+        if let importFolder {
+            do {
+                let imported = try Self.importFiles(in: importFolder)
+                files += imported
+                result.sourceCount += imported.count
+            } catch {
+                result.importUnavailable = true
+                result.isPartial = true
+                incomplete = true
+            }
+        }
         var pending: [Work] = []
         for file in files {
             guard let saved = known[file.key] else { pending.append(Work(file: file)); continue }
@@ -153,8 +170,8 @@ public actor LocalSpendScanner {
             // stopped, with the Codex parser's running totals restored. Any
             // other change (shrunk, or rewritten at the same size) is read
             // again from the start.
-            let resumable = (unchanged && saved.state == "partial") || saved.size < file.size
-            if file.provider == .opencode, saved.offset > 0 {
+            let resumable = (unchanged && saved.state == "partial") || (!file.isImport && saved.size < file.size)
+            if !file.isImport, file.provider == .opencode, saved.offset > 0 {
                 // Its database is read on from the last message seen, whatever its size did.
                 pending.append(Work(file: file, offset: saved.offset, parserState: saved.parserState,
                                     hadUnreadable: saved.hadUnreadable))
@@ -214,7 +231,7 @@ public actor LocalSpendScanner {
                         state: parsed.interrupted ? "partial" : "read",
                         unreadable: parsed.malformed || work.hadUnreadable,
                         offset: parsed.endOffset, lines: parsed.lines,
-                        parserState: [.claude, .vibe, .antigravity].contains(file.provider) || file.compressed
+                        parserState: (!file.isImport && [.claude, .vibe, .antigravity].contains(file.provider)) || file.compressed
                             ? nil : parsed.parserState,
                         calendar: calendar)
                 }
@@ -233,6 +250,12 @@ public actor LocalSpendScanner {
                 try database.prepare("SELECT day FROM dirty").forEach { affectedDays.insert($0.string(0)) }
                 affectedDays.formUnion(try Self.newlyPriceableDays(database, pricing: pricing))
                 try Self.recompute(database, days: affectedDays, pricing: pricing, calendar: calendar)
+                for key in affectedDays {
+                    if let date = SpendHistory.date(key, calendar: calendar) {
+                        let day = Int(floor(date.timeIntervalSince1970 / 86400))
+                        for index in day...day + 2 { partitions[index] = nil }
+                    }
+                }
                 try database.execute("DELETE FROM dirty")
                 if result.pendingFiles == 0, !incomplete, !Task.isCancelled {
                     try Self.prune(database, now: now, keepDays: limits.eventDays, calendar: calendar)
@@ -281,7 +304,7 @@ public actor LocalSpendScanner {
 
     // MARK: Database
 
-    private func open() throws -> SQLiteDatabase {
+    func open() throws -> SQLiteDatabase {
         if let database { return database }
         let database = try SQLiteDatabase(url: databaseURL)
         let version = database.userVersion
@@ -510,7 +533,7 @@ public actor LocalSpendScanner {
         try database.execute("PRAGMA incremental_vacuum")
     }
 
-    private static func loadDays(_ database: SQLiteDatabase, calendar: Calendar) throws -> [SpendDay] {
+    static func loadDays(_ database: SQLiteDatabase, calendar: Calendar) throws -> [SpendDay] {
         var days: [SpendDay] = []
         try database.prepare("""
             SELECT day, provider, source, model, estimated, recorded, priced, unpriced, input, cache_write,
@@ -571,6 +594,26 @@ public actor LocalSpendScanner {
             && (saved.state == "read" || saved.state == "skipped")
     }
 
+    /// Read only the named exports in the folder the user selected. Never
+    /// follow symlinks, descend into subdirectories or parse unrelated files.
+    private static func importFiles(in folder: URL) throws -> [LogFile] {
+        guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
+        var files = [LogFile]()
+        for provider in SpendProvider.allCases {
+            let name = provider.rawValue + ".jsonl"
+            guard names.contains(name) else { continue }
+            let url = folder.appendingPathComponent(name)
+            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+            guard values.isSymbolicLink == false, values.isRegularFile == true,
+                  let size = values.fileSize, let modified = values.contentModificationDate else { continue }
+            files.append(LogFile(url: url, provider: provider, folder: "import", size: size, modified: modified, isImport: true))
+        }
+        return files
+    }
+
     private func discover(
         _ sources: [SpendLogSource], known: [String: SavedFile], start: ContinuousClock.Instant,
         partial: inout Bool, deferred: inout Int, cutShort: inout Bool
@@ -620,7 +663,7 @@ public actor LocalSpendScanner {
                 case .copilot: url.lastPathComponent == "events.jsonl"
                 case .vibe: url.lastPathComponent == "meta.json"
                 case .antigravity: url.pathExtension == "db"
-                case .opencode: false
+                default: false
                 }
                 guard values.isRegularFile == true, wanted,
                       var size = values.fileSize, var modified = values.contentModificationDate else { continue }
@@ -652,6 +695,7 @@ public actor LocalSpendScanner {
         byteBudget: Int, start: ContinuousClock.Instant
     ) throws -> Parsed {
         switch file.provider {
+        case _ where file.isImport: break
         case .opencode:
             // A database that can't be read right now (busy, locked, damaged)
             // throws: nothing is saved, the total is marked partial, and it
@@ -699,6 +743,7 @@ public actor LocalSpendScanner {
                           parserState: SpendLogParser.State())
         case .claude, .codex, .copilot:
             break
+        default: throw CocoaError(.fileReadUnsupportedScheme)
         }
         if file.compressed { return try parseCompressed(file) }
         let handle = try FileHandle(forReadingFrom: file.url)
@@ -731,8 +776,15 @@ public actor LocalSpendScanner {
                 lineNumber += 1
                 let length = buffer.distance(from: buffer.startIndex, to: newline)
                 if !oversized && length <= limits.lineBytes {
-                    events.append(contentsOf: parser.parse(Data(buffer[..<newline]), lineNumber: lineNumber))
-                } else if !oversized && Self.oversizedLineMatters(file.provider, head: buffer) {
+                    let line = Data(buffer[..<newline])
+                    if file.isImport {
+                        do {
+                            if let row = try UsageImport.event(line, provider: file.provider) { events.append(row) }
+                        } catch { malformed = true }
+                    } else {
+                        events.append(contentsOf: parser.parse(line, lineNumber: lineNumber))
+                    }
+                } else if !oversized && (file.isImport || Self.oversizedLineMatters(file.provider, head: buffer)) {
                     malformed = true
                 }
                 buffer.removeSubrange(...newline)
@@ -745,7 +797,7 @@ public actor LocalSpendScanner {
             }
             if buffer.count > limits.lineBytes {
                 // Judged once, by how the line starts; the rest is skipped.
-                if !oversized && Self.oversizedLineMatters(file.provider, head: buffer) { malformed = true }
+                if !oversized && (file.isImport || Self.oversizedLineMatters(file.provider, head: buffer)) { malformed = true }
                 bufferStart += buffer.count
                 buffer.removeAll(keepingCapacity: false)
                 oversized = true
@@ -838,6 +890,10 @@ public actor LocalSpendScanner {
                     }
                     output[index] = kept
                 }
+                if old.device != event.device {
+                    output[index].device = UsageSync.shared
+                    output[index].source = "\(event.provider.rawValue):shared:"
+                }
                 exact[key] = index
             } else {
                 exact[key] = output.count
@@ -848,14 +904,15 @@ public actor LocalSpendScanner {
         return output
     }
 
-    static func aggregate(_ events: [SpendEvent], pricing: ModelPricing, calendar: Calendar) -> [SpendDay] {
-        struct Key: Hashable { let day: Date; let source: String; let model: String }
+    static func aggregate(_ events: [SpendEvent], pricing: ModelPricing, calendar: Calendar, hourly: Bool = false) -> [SpendDay] {
+        struct Key: Hashable { let day: Date; let source: String; let model: String; let device: UUID? }
         var days: [SpendProvider: [Key: SpendTotal]] = [:]
         var rates: [String: ModelRates?] = [:]
         var codexRates: [String: CodexUsagePricing.RateResolution] = [:]
         for event in events {
-            let day = Key(day: calendar.startOfDay(for: event.timestamp), source: event.source, model: event.model)
-            var total = days[event.provider, default: [:]][day] ?? SpendTotal()
+            let date = hourly ? calendar.dateInterval(of: .hour, for: event.timestamp)!.start : calendar.startOfDay(for: event.timestamp)
+            let day = Key(day: date, source: event.source, model: event.model, device: event.device)
+            var total = SpendTotal()
             total.add(event.tokens)
             if let id = event.sessionID { total.sessions.insert(fingerprint(event.provider.rawValue + ":" + id)) }
             let cost: Double?
@@ -887,11 +944,11 @@ public actor LocalSpendScanner {
                 if let cost { total.estimatedUSD += cost }
             }
             if cost != nil { total.pricedEvents += 1 } else { total.unpricedEvents += 1 }
-            days[event.provider, default: [:]][day] = total
+            days[event.provider, default: [:]][day, default: SpendTotal()].add(total)
         }
         return SpendProvider.allCases.flatMap { provider in
             (days[provider] ?? [:]).map {
-                SpendDay(date: $0.key.day, provider: provider, source: $0.key.source, model: $0.key.model, total: $0.value)
+                SpendDay(date: $0.key.day, provider: provider, source: $0.key.source, model: $0.key.model, total: $0.value, device: $0.key.device)
             }
             .sorted { ($0.date, $0.source, $0.model) < ($1.date, $1.source, $1.model) }
         }

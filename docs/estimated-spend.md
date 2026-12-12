@@ -33,14 +33,13 @@ invoice or convert subscription percentages into dollars.
   publishes no format for these; see [Antigravity](#antigravity-experimental)
   for what is confirmed and what is inferred.
 - Today, Yesterday, or 30 calendar days including today, in the Mac's time zone,
-  in the popover; 30 days, 90 days, 1 year or all saved history under
-  **Settings → History**.
+  in the popover; a rolling 24 hours, calendar ranges or all saved history under
+  **Settings → Usage**.
 - Separate totals per tool, in USD. Claude and Codex are always listed; the
   others appear once they have usage in the period.
 
 No browser, private usage endpoint, or subscription-token access is involved.
-The opt-in concerns **local logs only**. Nothing is uploaded or sent to a pricing
-service. The scanner reads JSONL lines transiently but retains only token counts,
+Reading logs stays local by default. [Imports and iCloud Drive sync](usage-import.md) are separate opt-ins. The scanner reads JSONL lines transiently but retains only token counts,
 model IDs, timestamps, request identities and costs—not prompts or responses.
 From OpenCode's database it selects only the message id, timestamps, model,
 cost and token counts; message text is in other tables and is never queried.
@@ -114,11 +113,10 @@ CLI folder's email.
 - A file over 8 GiB is skipped and counted as partial. Plain logs below
   that limit can be read over several passes.
 - Turning log reading off stops reading but keeps the database.
-  **Settings → History → Delete History…** deletes it; the next scan rebuilds
+  **Settings → Usage → Delete History…** deletes it; the next scan rebuilds
   whatever the logs still hold.
 
-Other devices, deleted logs, unsupported tools and disabled/unrecorded logging
-are not covered. Default CLI directories can contain several logins' history.
+The local scan misses deleted logs and unrecorded requests. Default CLI directories can contain several logins' history.
 We do not relabel that history as the currently signed-in subscription, combine
 it with API billing dashboards, or attach it to a guessed account. Identity is
 preserved while parsing and deduplicating requests; the panel deliberately
@@ -185,7 +183,7 @@ than a claim that the total is complete.
 
 ## Estimated footprint
 
-**Settings → History → Footprint** turns the saved token totals into estimated
+**Settings → Usage → Footprint** turns the saved token totals into estimated
 data-centre electricity, CO2e and cooling water. These are **estimates, not
 measurements**: neither Anthropic nor OpenAI publishes energy per token, so
 every figure is shown with a low–high range. Nothing is fetched; the factors

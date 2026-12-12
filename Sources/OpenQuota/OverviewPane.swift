@@ -234,7 +234,7 @@ struct OverviewPane: View {
                         .modifier(InlineIconHover())
                 }
                 .buttonStyle(.plain)
-                .help(L("Open History", "Åpne historikk"))
+                .help(L("Open Usage", "Åpne Bruk"))
             }
             .frame(height: 22)
 
@@ -274,27 +274,13 @@ struct OverviewPane: View {
     }
 
     @ViewBuilder private func todaySplitBar(hasWarning: Bool) -> some View {
+        let totals = model.spend.providerTotals(period: .today)
         let shares = SpendProvider.allCases
-            .map { ($0, model.spend.total(provider: $0, period: .today).dollars) }
+            .map { ($0, totals[$0]?.dollars ?? 0) }
             .filter { $0.1 > 0 }
-        let sum = shares.reduce(0) { $0 + $1.1 }
         if !shares.isEmpty || !hasWarning {
             VStack(alignment: .leading, spacing: 6) {
-                if sum > 0 {
-                    GeometryReader { proxy in
-                        let width = proxy.size.width - CGFloat(shares.count - 1) * 3
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(.primary.opacity(0.08))
-                            HStack(spacing: 3) {
-                                ForEach(shares, id: \.0) { provider, dollars in
-                                    Capsule().fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme))
-                                        .frame(width: max(width * dollars / sum, 4))
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: 5)
-                }
+                SpendSplitBar(shares: shares)
                 HStack(spacing: 10) {
                     ForEach(shares.prefix(2), id: \.0) { provider, dollars in
                         HStack(spacing: 4) {
@@ -346,7 +332,7 @@ struct OverviewPane: View {
                         .modifier(InlineIconHover())
                 }
                 .buttonStyle(.plain)
-                .help(L("Open History", "Åpne historikk"))
+                .help(L("Open Usage", "Åpne Bruk"))
             }
             .frame(height: 22)
 

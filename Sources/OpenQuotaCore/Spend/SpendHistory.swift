@@ -5,6 +5,8 @@ import Foundation
 public struct SpendHistory: Sendable, Equatable {
     public struct Row: Sendable, Equatable {
         /// Local calendar day, "yyyy-MM-dd".
+        public var date: Date
+        public var device: UUID?
         public var day: String
         public var provider: SpendProvider
         /// `SpendSource.key`.
@@ -15,13 +17,28 @@ public struct SpendHistory: Sendable, Equatable {
 
     public private(set) var rows: [Row] = []
 
+    public private(set) var hours: [Row] = []
+
     public init() {}
 
-    public init(days: [SpendDay], calendar: Calendar = .current) {
-        rows = days.map {
-            Row(day: Self.dayKey($0.date, calendar: calendar), provider: $0.provider,
-                source: $0.source, model: $0.model, total: $0.total)
+    public init(days: [SpendDay], calendar: Calendar = .current, hours: [SpendDay] = []) {
+        func row(_ item: SpendDay) -> Row {
+            Row(date: item.date, device: item.device, day: Self.dayKey(item.date, calendar: calendar),
+                provider: item.provider, source: item.source, model: item.model, total: item.total)
         }
+        rows = days.map(row)
+        self.hours = hours.map(row)
+    }
+
+    public func filtered(device: UUID? = nil, provider: SpendProvider? = nil, source: String? = nil) -> Self {
+        func matches(_ row: Row) -> Bool {
+            (device == nil || device == row.device) && (provider == nil || row.provider == provider)
+                && (source == nil || row.source == source)
+        }
+        var result = Self()
+        result.rows = rows.filter(matches)
+        result.hours = hours.filter(matches)
+        return result
     }
 
     public var isEmpty: Bool { rows.isEmpty }
@@ -58,8 +75,7 @@ public struct SpendHistory: Sendable, Equatable {
     ) -> [SpendBucket] {
         var sums: [SpendBucket.ID: SpendBucket] = [:]
         for row in rows(in: range, now: now, calendar: calendar) {
-            guard let date = Self.date(row.day, calendar: calendar),
-                  let start = calendar.dateInterval(of: range.granularity, for: date)?.start else { continue }
+            guard let start = calendar.dateInterval(of: range.granularity, for: row.date)?.start else { continue }
             let id = SpendBucket.ID(start: start, source: row.source)
             sums[id, default: SpendBucket(start: start, source: row.source, provider: row.provider, total: SpendTotal())]
                 .total.add(row.total)
@@ -84,6 +100,7 @@ public struct SpendHistory: Sendable, Equatable {
     }
 
     func rows(in range: SpendHistoryRange, now: Date, calendar: Calendar) -> [Row] {
+        if range == .hours24 { return hours }
         guard let start = range.start(now: now, firstDay: firstDay, calendar: calendar) else { return [] }
         let first = Self.dayKey(start, calendar: calendar)
         let end = range == .yesterday ? calendar.date(byAdding: .day, value: -1, to: now)! : now
@@ -106,11 +123,12 @@ public struct SpendHistory: Sendable, Equatable {
 }
 
 public enum SpendHistoryRange: String, CaseIterable, Sendable {
-    case today, yesterday, days7, days30, days90, year, all
+    case hours24, today, yesterday, days7, days30, days90, year, all
 
     /// Bars are days for ranges up to 90 days, weeks for a year, months for all.
     public var granularity: Calendar.Component {
         switch self {
+        case .hours24: .hour
         case .today, .yesterday, .days7, .days30, .days90: .day
         case .year: .weekOfYear
         case .all: .month
@@ -121,6 +139,7 @@ public enum SpendHistoryRange: String, CaseIterable, Sendable {
     func start(now: Date, firstDay: String?, calendar: Calendar) -> Date? {
         let today = calendar.startOfDay(for: now)
         switch self {
+        case .hours24: return now.addingTimeInterval(-86_400)
         case .today: return today
         case .yesterday: return calendar.date(byAdding: .day, value: -1, to: today)
         case .days7: return calendar.date(byAdding: .day, value: -6, to: today)
