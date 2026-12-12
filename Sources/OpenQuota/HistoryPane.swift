@@ -13,6 +13,7 @@ struct HistoryPane: View {
     @State private var metric = Metric.cost
     @State private var confirmingDelete = false
     @State private var showingConsent = false
+    @State private var showingProfile = false
 
     private var history: SpendHistory { model.spendHistory }
 
@@ -48,6 +49,13 @@ struct HistoryPane: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top) {
+            if model.subscriptionConnections.contains(where: { $0.kind == .codexAppServer }) {
+                Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
+                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 20)
+            }
+        }
+        .sheet(isPresented: $showingProfile) { CodexProfileView(model: model) }
         .environment(\.locale, Localized.appLocale)
         .alert(L("Delete usage history?", "Slette brukshistorikken?"), isPresented: $confirmingDelete) {
             Button(L("Cancel", "Avbryt"), role: .cancel) {}

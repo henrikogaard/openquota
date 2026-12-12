@@ -27,7 +27,9 @@ invoice or convert subscription percentages into dollars.
   generation in each conversation database under
   `~/.gemini/antigravity/conversations/*.db` (the desktop app) and
   `~/.gemini/antigravity-cli/conversations/*.db` (the `agy` CLI), opened
-  read-only. Each folder is its own row. Antigravity
+  read-only. OpenQuota also checks `ANTIGRAVITY_DATA_DIR` and the
+  `userdata/providers/antigravity/*/antigravity-acp/conversations` folders
+  under the T3 home (default `~/.t3`). Each folder is its own row. Antigravity
   publishes no format for these; see [Antigravity](#antigravity-experimental)
   for what is confirmed and what is inferred.
 - Today, Yesterday, or 30 calendar days including today, in the Mac's time zone,
@@ -52,6 +54,16 @@ model id, the response id and the step time; text fields are skipped by
 length and never read as text, logged or stored. A value in the model field that
 is not shaped like a model id is dropped.
 
+## Codex account activity
+
+With a connected ChatGPT account, choose **Codex profile** and **Import from
+Codex**. The managed CLI reads [account/usage/read](https://developers.openai.com/codex/app-server).
+OpenQuota saves the lifetime statistics and every daily bucket returned,
+replacing overlaps on refresh. Some accounts or CLI versions omit days or
+lack support. The profile cannot identify a device, model or cost. Its
+totals stay separate from request history, including when you use multiple
+connections. Disconnecting removes that connection’s saved profile.
+
 ## Saved history
 
 Claude Code deletes its session logs after 30 days by default, so OpenQuota
@@ -60,13 +72,13 @@ keeps what it reads in a small SQLite database,
 
 - **Files:** path, size, modification time and read position of each log. A
   file is read once, including across launches. When a Claude log grows, only
-  the new lines are read; a large one is read across several passes. A Codex
-  log is reread in full when it changes, because its totals are cumulative.
+  the new lines are read; a large one is read across several passes. A growing Codex
+  log resumes with its saved request and cumulative counter state.
   A Copilot log is read on from where it stopped, with the totals already
   counted remembered; a Vibe session file and an Antigravity conversation
   database are reread in full.
 - **Requests:** per-request token counts, model, timestamp, request identity
-  and source for the last 40 days, used to drop duplicates across files (a
+  and source for the last 92 days, used to drop duplicates across files (a
   resumed Claude session copies earlier messages into a new file). Older
   requests are removed once every log has been read. A pass that was
   cancelled mid-read, or whose folder walk was cut short, removes nothing.
@@ -84,7 +96,7 @@ CLI folder's email.
   compressed stream can't be picked up half-way, and these archives don't
   change. It counts as the same log as the plain file it was made from, so
   a rollout read before and after compression counts once while its requests
-  are still kept (40 days). A day whose requests were already removed keeps
+  are still kept (92 days). A day whose requests were already removed keeps
   the totals it had: older days OpenQuota only partly saw before this stay
   as they were, until you delete history and let it rebuild.
 - Each pass reads new or changed files, newest first, taking turns between
@@ -95,12 +107,12 @@ CLI folder's email.
   that day: its requests that show up later come from copied or resumed
   sessions. A different source (a newly connected folder) still counts.
 - A file with lines that couldn't be used keeps the total marked partial
-  until the file changes. A Codex `response_item` line over the line limit (a
-  whole tool output) is the exception: it never carries token counts, so it
+  until the file changes. A Codex `response_item` or `compacted` line over the line limit (a
+  tool output or context summary) is the exception: it never carries token counts, so it
   is skipped without marking the file. A file rewritten without growing is read again from
   the start.
-- A Codex file over 64 MiB, or one a whole pass can't finish, is skipped until
-  it changes and counted as partial. Claude files have no size limit.
+- A file over 8 GiB is skipped and counted as partial. Plain logs below
+  that limit can be read over several passes.
 - Turning log reading off stops reading but keeps the database.
   **Settings → History → Delete History…** deletes it; the next scan rebuilds
   whatever the logs still hold.
@@ -155,15 +167,16 @@ They represent the bundled API rates, even for older requests.
    totals in one file count once. Whether a later, larger total in a resumed
    Copilot session is cumulative is **not confirmed**: both shapes were seen,
    and each differing total is counted, so such a session may be overcounted.
-   A Vibe session resumed more than 40 days after it started keeps the total
+   A Vibe session resumed more than 92 days after it started keeps the total
    it had then; the later usage is not added.
    An Antigravity generation is identified by its response id, so a
    conversation database copied elsewhere counts once.
-6. Codex uses per-turn counts where supplied, otherwise differences between
-   cumulative snapshots. Repeated snapshots are ignored. Child-session replay
+6. Codex prefers identified `token_usage_record` entries and suppresses
+   paired context snapshots. Legacy logs use validated per-turn counts
+   or differences between cumulative snapshots. Repeated snapshots are ignored. Child-session replay
    seeds the cumulative baseline but is not charged again; a live task-start
-   event unlocks child usage. Copied/archived rollouts deduplicate by session,
-   timestamp, model and token signature.
+   event or the end of the copied burst unlocks child usage. Copied/archived rollouts deduplicate by session,
+   response ID when available, otherwise timestamp, model and token signature.
 
 The displayed total can combine log-reported and estimated cost. When recorded
 cost is present, both subtotals are shown. Missing pricing, unreadable files,
@@ -212,8 +225,8 @@ per-model rows.
 - One actor performs scans away from the UI executor, at most once every five
   minutes; Refresh can request another scan but never overlaps a running scan.
 - Files already read are recognised by path, size and modification time and
-  skipped. Changed files are reread from their start so cumulative baselines
-  stay valid.
+  skipped. Appended logs resume from a saved checkpoint. Rewritten logs of the
+  same or smaller size restart from the beginning.
 - Only regular `.jsonl` files (and `.jsonl.zst` for Codex) under the selected Claude and Codex log roots,
   `events.jsonl` under Copilot's, `meta.json` under Vibe's (16 MiB at most),
   `.db` files under Antigravity's two conversations folders (app and CLI),
@@ -252,11 +265,11 @@ field numbers.
 | Input tokens, without the cached part | `gen_metadata.data` 1.4.2 | Inferred from size and from Windsurf's similar usage record |
 | Output tokens, thinking included | 1.4.3 | Inferred; 1.4.9 + 1.4.10 = 1.4.3 in 790 of 790 records |
 | Cache-read tokens | 1.4.5 | Inferred; present in 698 of 790, far larger than 1.4.2 |
-| Cache-write tokens | not read | Field 4 was never present, so nothing is counted |
+| Cache-write tokens | 1.4.4 | Counted only when present |
 | Model id | 1.19 | Confirmed: one name per model number (1.3) in all records |
 | Response id | 1.4.7 | Confirmed: unique per record, repeated in exactly one step |
 | Time | `steps.metadata` 1.1 (seconds) and 1.2 (nanoseconds) of the step whose 9.7 is that response id | Confirmed for all 792 records that have an id; the step's field 9 is byte-for-byte the record's 1.4 |
-| Second copy of the counts | 1.17.2 | Confirmed identical to 1.4 in 792 of 792; not read, so nothing is counted twice |
+| Second copy of the counts | 1.17.2 | Confirmed identical to 1.4 in 792 of 792; read as a retry and deduplicated by overlapping response identifiers |
 
 Known limits:
 

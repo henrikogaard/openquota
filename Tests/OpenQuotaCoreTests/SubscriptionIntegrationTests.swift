@@ -523,9 +523,9 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
         let directory = try makeDirectory()
         let home = try makeDirectory(inside: directory, name: "account")
         for (diagnostic, advice) in [
-            ("env: node: No such file or directory", "Codex could not find Node.js."),
-            ("error: unrecognized subcommand 'app-server'", "This Codex CLI does not support app-server."),
-            ("unexpected internal failure", "Codex app-server stopped"),
+            ("env: node: No such file or directory", Localized.text("Codex could not find Node.js.", "Codex fant ikke Node.js.")),
+            ("error: unrecognized subcommand 'app-server'", Localized.text("This Codex CLI does not support app-server.", "Denne Codex CLI-en støtter ikke app-server.")),
+            ("unexpected internal failure", Localized.text("Codex app-server stopped", "Codex app-server stoppet")),
         ] {
             let executable = try makeExecutable(in: directory, name: "codex", script: """
             #!/bin/sh
@@ -586,7 +586,7 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
             _ = try await CodexAppServerClient.readAccount(executable: apiOnly, codexHome: home)
             XCTFail("API key auth is not a subscription connection")
         } catch let error as ProviderError {
-            XCTAssertEqual(error, .badResponse("Sign in with ChatGPT to use subscription limits"))
+            XCTAssertEqual(error, .badResponse(Localized.text("Sign in with ChatGPT to use subscription limits", "Logg inn med ChatGPT for å se abonnementsgrensene")))
         }
 
         let wrongHost = try makeExecutable(
@@ -596,7 +596,7 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
                 executable: wrongHost, codexHome: home, openAuthURL: { _ in XCTFail("Must not open URL") })
             XCTFail("Untrusted sign-in host must be rejected")
         } catch let error as ProviderError {
-            XCTAssertEqual(error, .badResponse("Invalid Codex sign-in response"))
+            XCTAssertEqual(error, .badResponse(Localized.text("Invalid Codex sign-in response", "Ugyldig påloggingssvar fra Codex")))
         }
     }
 
@@ -630,9 +630,9 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
         let directory = try makeDirectory()
         let home = try makeDirectory(inside: directory, name: "codex-home")
         for (name, mode, expected, requestTimeout) in [
-            ("codex-malformed", "malformed", "Malformed Codex app-server response", 2.0),
-            ("codex-oversized", "oversized", "Codex app-server output too large", 2.0),
-            ("codex-eof", "eof", "Codex app-server stopped", 2.0),
+            ("codex-malformed", "malformed", Localized.text("Malformed Codex app-server response", "Ugyldig svar fra Codex app-server"), 2.0),
+            ("codex-oversized", "oversized", Localized.text("Codex app-server output too large", "Utdata fra Codex app-server er for store"), 2.0),
+            ("codex-eof", "eof", Localized.text("Codex app-server stopped", "Codex app-server stoppet"), 2.0),
             ("codex-timeout", "timeout", "timeout", 0.15),
         ] {
             let executable = try makeExecutable(in: directory, name: name, script: serverScript(mode: mode))
@@ -681,6 +681,41 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
         XCTAssertEqual(kill(pid_t(pid), 0), -1)
     }
 
+    func testProfileImportReplacesOverlapsAndKeepsTheAccountOutOfLocalSpend() async throws {
+        let db = try makeDirectory().appendingPathComponent("usage.sqlite")
+        let scanner = LocalSpendScanner(databaseURL: db)
+        let id = UUID()
+        let first = try CodexActivity.decode(Data(#"{"dailyUsageBuckets":[{"startDate":"2026-11-29","tokens":1},{"startDate":"2026-11-30","tokens":7}]}"#.utf8), owner: "a")
+        _ = try await scanner.saveProfile(first, id: id)
+        let next = try CodexActivity.decode(Data(#"{"dailyUsageBuckets":[{"startDate":"2026-11-30","tokens":5}]}"#.utf8), owner: "a")
+        _ = try await scanner.saveProfile(next, id: id)
+        let saved = try await LocalSpendScanner(databaseURL: db).codexProfile(id)
+        XCTAssertEqual(saved?.days, ["2026-11-29": 1, "2026-11-30": 5])
+        let local = await scanner.savedDays()
+        XCTAssertTrue(local.isEmpty)
+        let other = try CodexActivity.decode(Data(#"{"summary":{"lifetimeTokens":3}}"#.utf8), owner: "b")
+        let switched = try await scanner.saveProfile(other, id: id)
+        XCTAssertTrue(switched.days.isEmpty)
+        try await scanner.forgetProfile(id)
+        let forgotten = try await scanner.codexProfile(id)
+        XCTAssertNil(forgotten)
+    }
+
+    func testCodexImportsDailyActivityWithoutAddingLifetime() async throws {
+        let home = try makeDirectory()
+        let executable = try makeExecutable(in: home, name: "profile", script: serverScript())
+        let profile = try await CodexAppServerClient.readActivity(executable: executable, codexHome: home)
+        XCTAssertEqual(profile.summary?.lifetimeTokens, 123_456_789_012)
+        XCTAssertEqual(profile.days, ["2026-12-01": 23, "2026-12-02": 19])
+        let missing = try CodexActivity.decode(Data(#"{"summary":null,"dailyUsageBuckets":null}"#.utf8))
+        XCTAssertNil(missing.summary)
+        XCTAssertTrue(missing.days.isEmpty)
+        for invalid in [#"{"dailyUsageBuckets":[{"startDate":"2026-02-30","tokens":1}]}"#,
+                        #"{"dailyUsageBuckets":[{"startDate":"2026-01-01","tokens":-5}]}"#] {
+            XCTAssertThrowsError(try CodexActivity.decode(Data(invalid.utf8)))
+        }
+    }
+
     private func serverScript(
         accountType: String = "chatgpt",
         authURL: String = "https://auth.openai.com/oauth/authorize",
@@ -714,6 +749,9 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
                         cancel) printf '%s' "$$" > "$CODEX_HOME/server.pid"; sleep 60; exit 0 ;;
                     esac
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"account":{"type":"%s","planType":"plus","email":"fixture@example.com"},"requiresOpenaiAuth":true}}\\n' "$request_id" "$TYPE"
+                    ;;
+                *'"method":"account/usage/read"'*)
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"summary":{"lifetimeTokens":123456789012},"dailyUsageBuckets":[{"startDate":"2026-12-01","tokens":12},{"startDate":"2026-12-01","tokens":23},{"startDate":"2026-12-02","tokens":19}]}}\\n' "$request_id"
                     ;;
                 *'"method":"account/rateLimits/read"'*)
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":20,"windowDurationMins":300}}}}\\n' "$request_id"

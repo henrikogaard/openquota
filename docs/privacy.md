@@ -17,7 +17,8 @@ a read-only credential or guarantee secrecy on a compromised Mac.
 | Last-good usage | Bounded local snapshot cache |
 | Claude bridge | Sanitized percentages, reset times, and timestamp |
 | Antigravity bridge | Sanitized quota buckets, plan tier, account email, and timestamp |
-| Local spend estimates | Opt-in bounded scan; `usage.sqlite` (0600) keeps which logs were read, 40 days of per-request token counts for de-duplication, and daily token/cost totals per source and model |
+| Imported Codex profile | On request, lifetime statistics and daily buckets in the local usage database, separate from estimated spend |
+| Local spend estimates | Opt-in bounded scan; `usage.sqlite` (0600) keeps which logs were read, 92 days of per-request token counts for de-duplication, and daily token/cost totals per source and model |
 
 App-written private files use 0600 permissions in 0700 directories. Existing
 files acquire these protections when rewritten; this is not an audit of all

@@ -535,7 +535,7 @@ final class CLIProviderTests: XCTestCase {
             _ = try await CLIProvider.run(binary: script, args: [])
             XCTFail("CLI output above the cap must fail")
         } catch let error as ProviderError {
-            XCTAssertEqual(error, .badResponse("CLI output too large"))
+            XCTAssertEqual(error, .badResponse(Localized.text("CLI output too large", "Utdata fra CLI er for store")))
         }
     }
 
