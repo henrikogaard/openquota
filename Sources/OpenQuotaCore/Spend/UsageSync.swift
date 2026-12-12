@@ -166,6 +166,9 @@ extension LocalSpendScanner {
                                           previousHours: hourly(unique, previous: true))
             return report
         }
+        let start = calendar.date(byAdding: .day, value: -89, to: calendar.startOfDay(for: now))!
+        let first = Int(floor(start.timeIntervalSince1970 / 86400))
+        let last = Int(floor(now.timeIntervalSince1970 / 86400))
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey]
         guard try sync.folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
@@ -174,19 +177,18 @@ extension LocalSpendScanner {
         let urls = try fm.contentsOfDirectory(at: sync.folder, includingPropertiesForKeys: Array(keys))
         var files: [Int: [URL: Signature]] = [:]
         for file in urls {
+            let placeholder = file.lastPathComponent.hasPrefix(".openquota-") && file.pathExtension == "icloud"
+            let name = placeholder ? String(file.deletingPathExtension().lastPathComponent.dropFirst()) : file.lastPathComponent
+            let parts = name.split(separator: "-", maxSplits: 2)
+            guard name.hasPrefix("openquota-"), name.hasSuffix(".json"), parts.count == 3,
+                  let day = Int(parts[1]), (first...last).contains(day),
+                  name != sync.file(day: day).lastPathComponent else { continue }
             #if os(macOS)
-            if file.lastPathComponent.hasPrefix(".openquota-"), file.pathExtension == "icloud" {
-                let actual = String(file.deletingPathExtension().lastPathComponent.dropFirst())
-                try? fm.startDownloadingUbiquitousItem(at: sync.folder.appendingPathComponent(actual))
+            if placeholder {
+                try? fm.startDownloadingUbiquitousItem(at: sync.folder.appendingPathComponent(name))
                 report.unavailableFiles += 1
                 continue
             }
-            #endif
-            guard file.lastPathComponent.hasPrefix("openquota-"), file.pathExtension == "json" else { continue }
-            let parts = file.lastPathComponent.split(separator: "-", maxSplits: 2)
-            guard parts.count == 3, let day = Int(parts[1]),
-                  file.lastPathComponent != sync.file(day: day).lastPathComponent else { continue }
-            #if os(macOS)
             if let status = try? file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
                status.ubiquitousItemDownloadingStatus == .notDownloaded {
                 try? fm.startDownloadingUbiquitousItem(at: file)
@@ -202,9 +204,6 @@ extension LocalSpendScanner {
             let inode = (try? fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber)?.intValue
             files[day, default: [:]][file] = Signature(modified: date, bytes: values.fileSize ?? 0, inode: inode)
         }
-        let start = calendar.date(byAdding: .day, value: -89, to: calendar.startOfDay(for: now))!
-        let first = Int(floor(start.timeIntervalSince1970 / 86400))
-        let last = Int(floor(now.timeIntervalSince1970 / 86400))
         partitions = partitions.filter { $0.key >= first && $0.key <= last }
         // A pre-upgrade frozen provider/day cannot be reconciled with incoming
         // requests. Preserve that Mac's original subtotal and flag incomplete coverage.
@@ -228,7 +227,8 @@ extension LocalSpendScanner {
         func observe(_ signatures: [URL: Signature], day: Int, devices: [UUID: String]) {
             for (url, value) in signatures {
                 let file = url.deletingPathExtension().lastPathComponent
-                if let id = UUID(uuidString: String(file.suffix(36))), devices[id] != nil {
+                if let id = UUID(uuidString: String(file.suffix(36))), devices[id] != nil,
+                   url.lastPathComponent == sync.fileName(day: day, id: id) {
                     receipts[id, default: [:]][day] = value
                 }
             }

@@ -18,6 +18,8 @@ a read-only credential or guarantee secrecy on a compromised Mac.
 | Claude bridge | Sanitized percentages, reset times, and timestamp |
 | Antigravity bridge | Sanitized quota buckets, plan tier, account email, and timestamp |
 | Imported Codex profile | On request, lifetime statistics and daily buckets in the local usage database, separate from estimated spend |
+| Dashboard settings | Local preferences keep named filters with a source digest, visible cards, subscription totals, alert settings and sent thresholds. Notifications can show estimated value on the lock screen. |
+| Sync activity | The local usage database stores device IDs, folder fingerprints, file signatures and observation times to identify changes and missing files. |
 | Local spend estimates | Opt-in bounded scan; `usage.sqlite` (0600) keeps which logs were read, 92 days of per-request token counts for de-duplication, and daily token/cost totals per source and model |
 
 Optional [folder sync](usage-import.md) writes plaintext usage metadata to the folder you choose. Anyone with access can read those files. Treat device labels and model IDs as shared. Turning off sync or clearing local history leaves those files in place.
@@ -52,7 +54,7 @@ provider-owned files.
   percentages and reset times. Each check is one tiny request to Anthropic.
 - Optional spend scanning reads local logs (Claude, Codex, Copilot CLI, Mistral Vibe session files, and OpenCode's and the Antigravity app's and CLI's databases, read-only) transiently, retaining parsed usage
   rather than prompts/responses. Daily totals (tokens, cost, model, date) are
-  saved on this Mac for History and can be deleted there. No pricing request
+  saved on this Mac for Usage and Activity and can be deleted there. No pricing request
   uploads your logs.
   See [scan limits and exclusions](estimated-spend.md).
 - Sparkle checks and downloads updates from GitHub.

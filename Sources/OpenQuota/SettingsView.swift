@@ -4,7 +4,7 @@ import AppKit
 import OpenQuotaCore
 
 /// Main OpenQuota window: Tidegauge-aligned Overview dashboard plus Accounts,
-/// History, and General toolbar tabs.
+/// Usage, Activity and General toolbar tabs.
 struct SettingsView: View {
     typealias Tab = AppModel.SettingsTab
 
@@ -37,6 +37,11 @@ struct SettingsView: View {
             }
             SwiftUI.Tab(L("Usage", "Bruk"), systemImage: "chart.bar.xaxis", value: Tab.history) {
                 HistoryPane(model: model)
+                    .settingsPane()
+                    .id(language)
+            }
+            SwiftUI.Tab(L("Activity", "Aktivitet"), systemImage: "calendar", value: Tab.activity) {
+                ActivityPane(model: model)
                     .settingsPane()
                     .id(language)
             }

@@ -1,11 +1,12 @@
 #if os(macOS)
 import SwiftUI
 import Charts
+import CryptoKit
 import OpenQuotaCore
 
 /// Saved daily token and cost totals over time, by provider and model.
 struct HistoryPane: View {
-    enum Metric: Hashable { case cost, tokens, limits, footprint }
+    enum Metric: String, Codable { case cost, tokens, limits, footprint }
 
     @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
@@ -16,7 +17,10 @@ struct HistoryPane: View {
     @State private var showingProfile = false
 
     @State private var showingOptions = false
-    @State private var device: UUID?
+    @State private var focus: Date?
+    @State private var showingBookmarks = false
+    @State private var bookmarkName = ""
+    @AppStorage("usageBookmarks") private var bookmarkData = Data()
 
     @State private var provider: SpendProvider?
     @State private var source: String?
@@ -29,7 +33,7 @@ struct HistoryPane: View {
     private struct PriceSelection: Identifiable { let id: String }
 
     private var history: SpendHistory {
-        model.spendHistory.filtered(device: device, provider: provider, source: source)
+        model.usageHistory.filtered(provider: provider, source: source)
     }
 
     var body: some View {
@@ -47,14 +51,28 @@ struct HistoryPane: View {
                             if metric == .footprint {
                                 FootprintView(history: history, range: range)
                             } else {
-                                let report = history.breakdown(range, now: model.spend.scannedAt ?? Date())
+                                let now = model.spend.scannedAt ?? Date()
+                                let scoped = history
+                                let report = scoped.breakdown(range, now: now)
                                 if report.providers.isEmpty {
                                     Text(L("No recorded usage for these filters.", "Ingen registrert bruk med disse filtrene."))
                                         .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 160)
                                 } else {
-                                    overview(report)
-                                    tokenMix(report.total)
-                                    breakdown(report)
+                                    overview(report, previous: scoped.previousTotal(range, now: now))
+                                    if let focus, let value = report.times[focus] {
+                                        HStack {
+                                            Text(periodLabel(focus)).fontWeight(.semibold)
+                                            Text(compact(value.tokens) + " tokens · " + cost(value)).foregroundStyle(.secondary)
+                                            Spacer()
+                                            Button(L("Clear selection", "Fjern markering")) { self.focus = nil }
+                                        }
+                                        let detail = scoped.breakdown(range, now: now, focus: focus)
+                                        tokenMix(detail.total)
+                                        breakdown(detail)
+                                    } else {
+                                        tokenMix(report.total)
+                                        breakdown(report)
+                                    }
                                 }
                             }
                             footer
@@ -74,8 +92,9 @@ struct HistoryPane: View {
                     Text(SpendCopy.noPricing).foregroundStyle(.orange)
                 }
                 if model.syncProblems > 0 {
-                    Text(L("Sync incomplete. Check folder access and iCloud downloads.",
-                           "Ufullstendig synkronisering. Sjekk mappetilgang og iCloud-nedlastinger."))
+                    Button(L("Sync incomplete. Review files and retry…", "Ufullstendig synkronisering. Sjekk filer og prøv igjen…")) {
+                        showingOptions = true
+                    }.buttonStyle(.link)
                 }
                 if model.spend.importUnavailable {
                     Text(L("Cannot read the import folder.", "Kan ikke lese importmappen."))
@@ -86,16 +105,19 @@ struct HistoryPane: View {
                 }
             }.font(.callout).padding(.horizontal, 20).padding(.top, 12)
         }
-        .onChange(of: model.usageDevices) {
-            if let device, model.usageDevices[device] == nil { self.device = nil }
-        }
-        .onChange(of: provider) { source = nil }
-        .onChange(of: device) { source = nil }
+        .onAppear(perform: openRequestedCost)
+        .onChange(of: model.requestedCost) { openRequestedCost() }
+        .onChange(of: range) { focus = nil }
+        .onChange(of: provider) { focus = nil }
+        .onChange(of: model.usageDevice) { focus = nil }
+        .onChange(of: source) { focus = nil }
         .onChange(of: metric) {
+            focus = nil
             sort = metric == .cost ? .cost : .tokens
             descending = true
         }
         .onChange(of: byTime) {
+            if byTime { focus = nil }
             sort = byTime ? .name : (metric == .cost ? .cost : .tokens)
             descending = true
         }
@@ -167,21 +189,23 @@ struct HistoryPane: View {
         }
     }
 
+    private func openRequestedCost() {
+        guard let target = model.requestedCost else { return }
+        model.requestedCost = nil
+        metric = .cost
+        range = target
+        provider = nil
+        source = nil
+        focus = nil
+        byTime = false
+    }
+
     private var filters: some View {
-        let rows = model.spendHistory.rows
+        let rows = model.usageHistory.rows
         let providers = Set(rows.map(\.provider)).sorted { Self.name($0) < Self.name($1) }
-        let sources = Set(rows.lazy.filter { row in
-            (device == nil || row.device == device) && (provider == nil || row.provider == provider)
-        }.map(\.source)).sorted()
+        let sources = Set(rows.lazy.filter { provider == nil || $0.provider == provider }.map(\.source)).sorted()
         return HStack {
-            if !model.usageDevices.isEmpty {
-                Picker(L("Mac", "Mac"), selection: $device) {
-                    Text(L("All Macs", "Alle Macer")).tag(UUID?.none)
-                    ForEach(model.usageDevices.keys.sorted(by: { $0.uuidString < $1.uuidString }), id: \.self) { id in
-                        Text(model.usageDeviceLabel(id)).tag(Optional(id))
-                    }
-                }.labelsHidden().frame(maxWidth: 205)
-            }
+            if !model.usageDevices.isEmpty { UsageDevicePicker(model: model) }
             Picker(L("Provider", "Leverandør"), selection: $provider) {
                 Text(L("All providers", "Alle leverandører")).tag(SpendProvider?.none)
                 ForEach(providers, id: \.self) { item in Text(Self.name(item)).tag(Optional(item)) }
@@ -194,11 +218,16 @@ struct HistoryPane: View {
                 }
             }.frame(maxWidth: 280)
             Spacer(minLength: 0)
-            if source != nil || provider != nil || device != nil {
+            Button { showingBookmarks = true } label: {
+                Label(L("Saved filters", "Lagrede filtre"), systemImage: "bookmark")
+            }
+            .labelStyle(.iconOnly).help(L("Saved filters", "Lagrede filtre"))
+            .popover(isPresented: $showingBookmarks) { bookmarks }
+            if source != nil || provider != nil || model.usageDevice != nil {
                 Button {
                     source = nil
                     provider = nil
-                    device = nil
+                    model.usageDevice = nil
                 } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).accessibilityLabel(L("Reset filters", "Nullstill filtre"))
             }
@@ -209,6 +238,67 @@ struct HistoryPane: View {
         .onChange(of: providers) {
             if let provider, !providers.contains(provider) { self.provider = nil }
         }
+    }
+
+    private struct Bookmark: Codable {
+        let name: String
+        let metric: Metric
+        let range: SpendHistoryRange
+        let device: UUID?
+        let local: Bool
+        let provider: SpendProvider?
+        let sourceHash: Data?
+    }
+
+    private func hash(_ key: String) -> Data { Data(SHA256.hash(data: Data(key.utf8))) }
+
+    private var bookmarks: some View {
+        let saved = (try? JSONDecoder().decode([Bookmark].self, from: bookmarkData)) ?? []
+        let name = bookmarkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(L("Saved filters", "Lagrede filtre")).font(.headline)
+            if !saved.isEmpty {
+                ScrollView {
+                    ForEach(saved, id: \.name) { savedFilter($0, in: saved) }
+                }.frame(height: min(CGFloat(saved.count) * 34, 220))
+            }
+            HStack {
+                TextField(L("Name this view", "Gi visningen et navn"), text: $bookmarkName)
+                    .textFieldStyle(.roundedBorder)
+                Button(L("Save", "Lagre")) {
+                    let item = Bookmark(name: name, metric: metric, range: range, device: model.usageDevice,
+                        local: model.usageDevices.isEmpty, provider: provider, sourceHash: source.map(hash))
+                    if let encoded = try? JSONEncoder().encode(saved + [item]) { bookmarkData = encoded }
+                    bookmarkName = ""
+                    showingBookmarks = false
+                }.disabled(name.isEmpty || saved.contains { $0.name == name }).keyboardShortcut(.defaultAction)
+            }
+        }.frame(width: 285).padding()
+    }
+
+    private func savedFilter(_ item: Bookmark, in saved: [Bookmark]) -> some View {
+        let device = item.local ? (model.usageDevices.isEmpty ? nil : model.localDevice) : item.device
+        let rows = model.history(for: device).rows.filter { item.provider == nil || item.provider == $0.provider }
+        let key = item.sourceHash.flatMap { digest in rows.first { hash($0.source) == digest }?.source }
+        let available = (item.local || !model.usageDevices.isEmpty) && !rows.isEmpty && (item.sourceHash == nil || key != nil)
+        return HStack {
+            Button(item.name) {
+                model.usageDevice = device
+                provider = item.provider
+                source = key
+                metric = item.metric
+                range = item.range
+                focus = nil
+                showingBookmarks = false
+            }.disabled(!available).buttonStyle(.link).lineLimit(1)
+            Spacer()
+            if !available { Text(L("Unavailable", "Utilgjengelig")).font(.caption).foregroundStyle(.secondary) }
+            Button {
+                if let data = try? JSONEncoder().encode(saved.filter { $0.name != item.name }) { bookmarkData = data }
+            } label: {
+                Label(L("Remove filter", "Fjern filter"), systemImage: "trash")
+            }.labelStyle(.iconOnly)
+        }.frame(height: 27)
     }
 
     private var controls: some View {
@@ -287,7 +377,7 @@ struct HistoryPane: View {
         .accessibilityAddTraits(metric == value ? .isSelected : [])
     }
 
-    private func overview(_ report: UsageBreakdown) -> some View {
+    private func overview(_ report: UsageBreakdown, previous: SpendTotal?) -> some View {
         let total = report.total
         let providers = report.providers.keys.sorted {
             value(report.providers[$0]!) > value(report.providers[$1]!)
@@ -302,6 +392,21 @@ struct HistoryPane: View {
                         .help(total.tokens.formatted() + " · " + cost(total))
                     Text(sessions(total) + " · " + L("\(total.events) requests", "\(total.events) forespørsler"))
                         .font(.caption).foregroundStyle(.secondary)
+                    if let previous, value(previous) > 0, !model.usageIncomplete,
+                       (metric == .tokens || (previous.unpricedEvents == 0 && total.unpricedEvents == 0)),
+                       model.usageDevices.isEmpty || model.usageDevice == model.localDevice || ![.year, .days90].contains(range) {
+                        let change = (value(total) - value(previous)) / value(previous)
+                        let label = change.formatted(.percent.sign(strategy: .always()).precision(.fractionLength(1)).locale(Localized.appLocale))
+                        Text(label + (range == .today ? L(" vs all of yesterday", " fra hele gårsdagen")
+                                                      : L(" vs previous period", " fra forrige periode")))
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .help(metric == .tokens ? previous.tokens.formatted() + " tokens" : cost(previous))
+                    }
+                    if let coverage = total.pricingCoverage {
+                        let amount = coverage.formatted(.percent.precision(.fractionLength(0...2)).rounded(rule: .down).locale(Localized.appLocale))
+                        Text(L("\(amount) of tokens priced", "\(amount) av tokens har pris"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     ForEach(providers, id: \.self) { tool in
                         if let row = report.providers[tool] {
                             Button { provider = provider == tool ? nil : tool } label: {
@@ -372,7 +477,14 @@ struct HistoryPane: View {
                 }
             }
         }
-        .frame(height: 174)
+        .chartOverlay { proxy in
+            if report.times.count > 1 {
+                UsageChartCursor(proxy: proxy, times: report.times, focus: $focus, select: { byTime = false }) { date, total in
+                    periodLabel(date) + " · " + compact(total.tokens) + " tokens · " + cost(total)
+                }
+            }
+        }
+        .frame(height: 174).padding(.bottom, report.times.count > 1 ? 18 : 0)
     }
 
     private func tokenMix(_ total: SpendTotal) -> some View {
@@ -425,16 +537,20 @@ struct HistoryPane: View {
         }
     }
 
+    private func periodLabel(_ date: Date) -> String {
+        let style = Date.FormatStyle().locale(Localized.appLocale).month(.abbreviated)
+        return switch range.granularity {
+        case .hour: date.formatted(style.day().hour().minute().timeZone(.specificName(.short)))
+        case .month: date.formatted(style.year())
+        default: date.formatted(style.day().year())
+        }
+    }
+
     private func details(_ report: UsageBreakdown) -> [Detail] {
         var items: [Detail]
         if byTime {
             items = report.times.map { date, total in
-                let style = Date.FormatStyle().locale(Localized.appLocale).month(.abbreviated)
-                let name = switch range.granularity {
-                case .hour: date.formatted(style.day().hour().minute().timeZone(.specificName(.short)))
-                case .month: date.formatted(style.year())
-                default: date.formatted(style.day().year())
-                }
+                let name = periodLabel(date)
                 return Detail(id: date.ISO8601Format(), name: name, provider: nil, total: total)
             }
         } else {
@@ -563,8 +679,8 @@ struct HistoryPane: View {
 
     private var savedNote: String {
         if !model.usageDevices.isEmpty {
-            return L("Up to 90 days across Macs. Older history and Overview cover this Mac. Shared requests count once under Multiple Macs.",
-                     "Opptil 90 dager på tvers av Macer. Eldre historikk og Oversikt gjelder denne Macen. Delte forespørsler telles én gang under Flere Macer.")
+            return L("All Macs counts shared requests once. Each Mac includes its own copies. Sync covers 90 days. Older history is local.",
+                     "Alle Macer teller delte forespørsler én gang. Hver Mac inkluderer egne kopier. Synkronisering dekker 90 dager. Eldre historikk er lokal.")
         }
         let since = model.spendHistory.firstDay ?? ""
         return L("Daily totals saved on this Mac since \(since). Claude Code deletes its own logs after 30 days by default; OpenQuota keeps these totals. Costs are API-rate estimates, not your bill.",
@@ -611,6 +727,46 @@ struct HistoryPane: View {
 
     private func color(_ provider: SpendProvider) -> Color {
         SpendPanel.tileAccent(provider, colorScheme: colorScheme)
+    }
+}
+
+private struct UsageChartCursor: View {
+    let proxy: ChartProxy
+    let times: [Date: SpendTotal]
+    @Binding var focus: Date?
+    let select: () -> Void
+    let label: (Date, SpendTotal) -> String
+    @State private var hover: Date?
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let frame = proxy.plotFrame {
+                let plot = geometry[frame]
+                let selected = hover ?? focus
+                if let selected, let x = proxy.position(forX: selected), times[selected] != nil {
+                    Rectangle().fill(Color.secondary.opacity(0.7)).frame(width: 1, height: plot.height)
+                        .offset(x: plot.minX + x, y: plot.minY)
+                }
+                let caption = selected.flatMap { date in times[date].map { label(date, $0) } }
+                Text(caption ?? L("Click a point to see its models", "Klikk på et punkt for å se modellene"))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                    .offset(y: geometry.size.height + 4)
+                Color.clear.contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        if case .active(let point) = phase { hover = nearest(point, plot) } else { hover = nil }
+                    }
+                    .onTapGesture { point in
+                        guard let date = nearest(point, plot) else { return }
+                        focus = focus == date ? nil : date
+                        select()
+                    }
+            }
+        }
+    }
+
+    private func nearest(_ point: CGPoint, _ plot: CGRect) -> Date? {
+        guard plot.contains(point), let date: Date = proxy.value(atX: point.x - plot.minX) else { return nil }
+        return times.keys.min { abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date)) }
     }
 }
 #endif

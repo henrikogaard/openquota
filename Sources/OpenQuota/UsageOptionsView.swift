@@ -97,7 +97,12 @@ struct UsageOptionsView: View {
             }
             ForEach(model.syncReceived.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                 if let date = model.syncReceived[id] {
-                    LabeledContent(model.usageDeviceLabel(id), value: timestamp(date))
+                    LabeledContent(model.usageDeviceLabel(id)) {
+                        if let count = model.syncMissing[id] {
+                            Text(L("\(count) missing", "\(count) mangler")).foregroundStyle(.orange)
+                        }
+                        Text(timestamp(date))
+                    }
                 }
             }
             Text(L("Times show when this Mac saw a new or changed file. Check your sync app for transfer status.",

@@ -6,7 +6,7 @@ struct ActivityPane: View {
     let model: AppModel
 
     var body: some View {
-        let report = UsageActivity(history: model.spendHistory)
+        let report = UsageActivity(history: model.spendHistory, now: model.spend.scannedAt ?? Date())
         Group {
             if let first = report.days.keys.min() {
                 ScrollView {
@@ -51,7 +51,7 @@ struct ActivityPane: View {
                 stat(L("Current streak", "Nåværende rekke"), report.currentStreak, days: true)
                 stat(L("Longest streak", "Lengste rekke"), report.longestStreak, days: true)
             }
-            if model.syncProblems > 0 || model.spend.isPartial || model.spend.pendingFiles > 0 || model.spend.importUnavailable {
+            if model.usageIncomplete {
                 Text(L("Usage may be incomplete. See Usage for details.", "Tallene kan være ufullstendige. Se Bruk for detaljer."))
                     .font(.callout).foregroundStyle(.secondary)
             }
