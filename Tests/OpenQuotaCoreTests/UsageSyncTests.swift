@@ -3,6 +3,32 @@ import XCTest
 @testable import OpenQuotaCore
 
 final class UsageSyncTests: XCTestCase {
+    func testCorrectedImportClearsTheOldDayOnOtherMacs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = try XCTUnwrap(SpendLogParser.date("2026-11-01T12:00:00Z"))
+        let local = LocalSpendScanner()
+        let viewer = LocalSpendScanner()
+        let a = UsageSync(folder: root, id: UUID(), name: "Desk")
+        let b = UsageSync(folder: root, id: UUID(), name: "Mobile")
+        let file = root.appendingPathComponent("cursor.jsonl")
+        for daysAgo in [8, 7] {
+            let date = now.addingTimeInterval(Double(-daysAgo * 86400))
+            let line = #"{"id":"same","model":"basic","timestamp":"\#(date.ISO8601Format())","inputTokens":10}"#
+            try Data((line + "\n").utf8).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+            _ = await local.scan(sources: [], now: now, importFolder: root)
+            let published = try await local.timeline(sync: a, now: now)
+            let viewed = try await viewer.timeline(sync: b, now: now)
+            XCTAssertEqual(published.history.total(.days30, now: now).tokens, 10)
+            XCTAssertEqual(viewed.history.total(.days30, now: now).tokens, 10)
+            XCTAssertEqual(viewed.history.rows.map(\.day), published.history.rows.map(\.day))
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".json") }.count, 2)
+    }
+
     func testPeerUpdateInvalidatesCachedDayAndMalformedFilesDoNotHideLocalHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

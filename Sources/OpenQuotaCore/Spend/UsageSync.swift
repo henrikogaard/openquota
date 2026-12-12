@@ -78,9 +78,11 @@ public struct UsageSync: Sendable, Hashable {
     static let maxBytes = 64 * 1024 * 1024
 
     func publish(_ events: [SpendEvent], day: Int) throws {
-        guard !events.isEmpty else { return }
-        guard events.count <= 250_000 else { throw CocoaError(.fileWriteOutOfSpace) }
         let url = file(day: day)
+        // A corrected log can move the last request out of a previously
+        // published day. Replace that batch without creating unused files.
+        guard !events.isEmpty || FileManager.default.fileExists(atPath: url.path) else { return }
+        guard events.count <= 250_000 else { throw CocoaError(.fileWriteOutOfSpace) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(Partition(id: id, name: name, records: events.map { try Record($0) }))
