@@ -62,6 +62,18 @@ public struct SpendTotal: Codable, Sendable, Equatable {
     public var recordedUSD: Double = 0
     public var pricedEvents = 0
     public var unpricedEvents = 0
+    /// Mixed, pre-migration days without individual requests have no exact split.
+    var unpricedTokens: Int? = 0
+    public var pricingCoverage: Double? {
+        guard tokens > 0, let unpricedTokens else { return nil }
+        return Double(tokens - unpricedTokens) / Double(tokens)
+    }
+
+    mutating func restoreCoverage(_ unpriced: Int?) {
+        if unpricedEvents == 0 { unpricedTokens = 0 }
+        else if pricedEvents == 0 { unpricedTokens = tokens }
+        else { unpricedTokens = unpriced }
+    }
     /// Plain input, cache writes (5 min + 1 h), cache reads and output.
     public var inputTokens = 0
     public var cacheWriteTokens = 0
@@ -79,6 +91,8 @@ public struct SpendTotal: Codable, Sendable, Equatable {
         recordedUSD += other.recordedUSD
         pricedEvents += other.pricedEvents
         unpricedEvents += other.unpricedEvents
+        if let current = unpricedTokens, let extra = other.unpricedTokens { unpricedTokens = current + extra }
+        else { unpricedTokens = nil }
         inputTokens += other.inputTokens
         cacheWriteTokens += other.cacheWriteTokens
         cacheReadTokens += other.cacheReadTokens
@@ -105,6 +119,7 @@ public struct SpendTotal: Codable, Sendable, Equatable {
         cacheWriteTokens = try c.decodeIfPresent(Int.self, forKey: .cacheWriteTokens) ?? 0
         cacheReadTokens = try c.decodeIfPresent(Int.self, forKey: .cacheReadTokens) ?? 0
         outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+        restoreCoverage(try c.decodeIfPresent(Int.self, forKey: .unpricedTokens))
     }
 }
 

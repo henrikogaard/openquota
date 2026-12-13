@@ -54,20 +54,22 @@ macOS 26 Tahoe and later. The popover window keeps the system material; its card
   (with title bar), can be resized (content minimum 680 × 520pt), keeps its
   size across tabs, and remembers it between launches. General scrolls if the
   window is too short.
-- `TabView` toolbar tabs: Overview, Accounts, History and General.
+- `TabView` toolbar tabs: Overview, Accounts, Usage, Activity and General.
 - Overview opens with three ambient-tinted Tidegauge hero tiles (Tightest Quota,
   Spend Today with provider split bar, and 30-Day Spend with Tidegauge sparkline),
-  followed by a responsive two-column grid of elevated provider cards.
+  a monthly forecast and a responsive grid of provider cards. The sliders menu
+  controls card visibility. Spending cards open Usage at the displayed scope.
 - Accounts pairs a Tidegauge elevated sidebar (with live semantic health rings per
   account and circular +/− actions) with a hero account header card above the
   grouped detail `Form`. Rows drag to reorder within their section (row menu:
   Rename, Move Up, Move Down); the saved order then drives the popover and
   Overview. Subscriptions, API keys and local profiles have an editable Label
   that saves on Return, on leaving the field, or on switching rows.
-- History uses Tidegauge capsule pills for range (today, yesterday, 7 days,
-  30 days, 90 days, 1 year, all) and metric (cost, tokens, footprint), falling
-  back to a menu when narrow. Summary, stacked bar chart (with dashed guides),
-  top models, and Footprint tiles each sit inside elevated flat cards.
+- Usage combines range and metric pills with a shared Mac picker, provider
+  and source filters, and named presets. Selecting a chart point focuses
+  the token mix and model breakdown. Limits shows account readings separately.
+- Activity pairs a year of daily token counts with streaks, records, busiest
+  hours and rankings by computer and model.
 - General has a live Menu Bar preview chip plus a Language picker (Same as
   system, English, Norsk bokmål) applying immediately to popover and main window.
 - Account rows separate provider, account label, and optional experimental badge.

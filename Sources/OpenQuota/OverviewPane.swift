@@ -11,6 +11,15 @@ struct OverviewPane: View {
     var onOpenAccounts: () -> Void = {}
     var onOpenHistory: () -> Void
     @State private var showingSpendConsent = false
+    @AppStorage("overviewQuota") private var quota = true
+    @AppStorage("overviewToday") private var today = true
+    @AppStorage("overviewThirty") private var thirty = true
+    @AppStorage("overviewMonthly") private var monthly = true
+
+    private func openCost(_ period: SpendHistoryRange) {
+        model.requestedCost = period
+        onOpenHistory()
+    }
 
     private var groups: [(providerID: String, snapshots: [UsageSnapshot])] {
         var order: [String] = []
@@ -45,7 +54,10 @@ struct OverviewPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
-                heroTiles
+                if quota || today || thirty { heroTiles }
+                if monthly && model.spendEnabled {
+                    MonthlyUsageCard(model: model, history: model.usageHistory, partial: model.usageIncomplete)
+                }
                 if model.snapshots.isEmpty {
                     emptyState
                 } else {
@@ -111,6 +123,16 @@ struct OverviewPane: View {
                 }
             }
             Spacer()
+            if !model.usageDevices.isEmpty { UsageDevicePicker(model: model) }
+            Menu {
+                Toggle(L("Tightest Quota", "Strammeste kvote"), isOn: $quota)
+                Toggle(L("Spend Today", "Forbruk i dag"), isOn: $today)
+                Toggle(L("30-Day Spend", "Forbruk 30 dager"), isOn: $thirty)
+                Toggle(L("This month", "Denne måneden"), isOn: $monthly)
+            } label: {
+                Label(L("Dashboard cards", "Kort i oversikten"), systemImage: "slider.horizontal.3")
+            }.menuIndicator(.hidden).labelStyle(.iconOnly).fixedSize()
+                .help(L("Dashboard cards", "Kort i oversikten"))
             Button {
                 onAddAccount()
             } label: {
@@ -140,10 +162,11 @@ struct OverviewPane: View {
     }
 
     private var heroTiles: some View {
-        HStack(alignment: .top, spacing: 12) {
-            quotaHealthTile
-            todaySpendTile
-            thirtyDaySpendTile
+        let spend = model.overviewSpend
+        return HStack(alignment: .top, spacing: 12) {
+            if quota { quotaHealthTile }
+            if today { todaySpendTile(spend) }
+            if thirty { thirtyDaySpendTile(spend) }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -204,11 +227,11 @@ struct OverviewPane: View {
         .card(tint: tint, horizontal: 14, vertical: 12)
     }
 
-    private var todaySpendTile: some View {
-        let total = model.spend.total(period: .today)
-        let hasReading = model.spendEnabled && model.spend.hasReading
-        let showTotal = model.spendEnabled && model.spend.showsDollarTotal(for: total)
-        let warning = model.spendEnabled ? model.spend.warning(for: total) : nil
+    private func todaySpendTile(_ spend: SpendSummary) -> some View {
+        let total = spend.total(period: .today, now: spend.scannedAt ?? Date())
+        let hasReading = model.spendEnabled && spend.hasReading
+        let showTotal = model.spendEnabled && spend.showsDollarTotal(for: total)
+        let warning = model.spendEnabled ? spend.warning(for: total) : nil
         let isIncomplete = showTotal && (warning?.indicatesIncompleteTotal == true)
         let amber = colorScheme == .dark
             ? Color(red: 0.96, green: 0.68, blue: 0.25)
@@ -221,12 +244,12 @@ struct OverviewPane: View {
                     .foregroundStyle(amber)
                 Spacer()
                 ViewThatFits(in: .horizontal) {
-                    Text(SpendCopy.thisMac)
+                    Text(model.usageDevices.isEmpty ? SpendCopy.thisMac : L("API value", "API-verdi"))
                         .fixedSize().font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     Color.clear.frame(width: 0, height: 0)
                 }
-                Button(action: onOpenHistory) {
+                Button { openCost(.today) } label: {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
                         .modifier(InlineIconHover())
@@ -238,7 +261,7 @@ struct OverviewPane: View {
 
             if model.spendEnabled {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(showTotal ? total.dollars.formatted(.currency(code: "USD")) : "—")
+                    Text(showTotal ? total.dollars.formatted(.currency(code: "USD").locale(Localized.appLocale)) : "—")
                         .font(.system(size: 28, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -249,7 +272,7 @@ struct OverviewPane: View {
                 }
 
                 if hasReading {
-                    todaySplitBar(hasWarning: warning != nil)
+                    todaySplitBar(spend, hasWarning: warning != nil)
                 }
                 if let warning {
                     spendWarningCallout(warning, total: total)
@@ -269,10 +292,11 @@ struct OverviewPane: View {
         }
         .frame(maxWidth: .infinity, minHeight: 112, maxHeight: .infinity, alignment: .topLeading)
         .card(tint: amber, horizontal: 14, vertical: 12)
+        .contentShape(Rectangle()).onTapGesture { if model.spendEnabled { openCost(.today) } }
     }
 
-    @ViewBuilder private func todaySplitBar(hasWarning: Bool) -> some View {
-        let totals = model.spend.providerTotals(period: .today)
+    @ViewBuilder private func todaySplitBar(_ spend: SpendSummary, hasWarning: Bool) -> some View {
+        let totals = spend.providerTotals(period: .today, now: spend.scannedAt ?? Date())
         let providers = totals.keys.sorted { (totals[$0]?.dollars ?? 0) > (totals[$1]?.dollars ?? 0) }
         let shares = providers.map { ($0, totals[$0]?.dollars ?? 0) }.filter { $0.1 > 0 }
         if !shares.isEmpty { SpendSplitBar(shares: shares) }
@@ -286,26 +310,26 @@ struct OverviewPane: View {
                             Circle().fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme)).frame(width: 6, height: 6)
                             Text(HistoryPane.name(provider)).foregroundStyle(.secondary)
                             Spacer(minLength: 2)
-                            Text(value.pricedEvents == 0 && value.unpricedEvents > 0 ? "—" : value.dollars.formatted(.currency(code: "USD")))
+                            Text(value.pricedEvents == 0 && value.unpricedEvents > 0 ? "—" : value.dollars.formatted(.currency(code: "USD").locale(Localized.appLocale)))
                                 .monospacedDigit().fontWeight(.medium)
                         }.lineLimit(1)
                     }
                 }
                 if providers.count > 3 {
-                    Button(L("Show all \(providers.count) in Usage", "Vis alle \(providers.count) under Bruk"), action: onOpenHistory)
+                    Button(L("Show all \(providers.count) in Usage", "Vis alle \(providers.count) under Bruk"), action: { openCost(.today) })
                         .buttonStyle(.link)
                 }
             }.font(.system(size: 11))
         }
     }
 
-    private var thirtyDaySpendTile: some View {
-        let total = model.spend.total(period: .thirtyDays)
-        let hasReading = model.spendEnabled && model.spend.hasReading
-        let showTotal = model.spendEnabled && model.spend.showsDollarTotal(for: total)
-        let warning = model.spendEnabled ? model.spend.warning(for: total) : nil
+    private func thirtyDaySpendTile(_ spend: SpendSummary) -> some View {
+        let total = spend.total(period: .thirtyDays, now: spend.scannedAt ?? Date())
+        let hasReading = model.spendEnabled && spend.hasReading
+        let showTotal = model.spendEnabled && spend.showsDollarTotal(for: total)
+        let warning = model.spendEnabled ? spend.warning(for: total) : nil
         let isIncomplete = showTotal && (warning?.indicatesIncompleteTotal == true)
-        let series = hasReading ? SpendPanel.dailySeries(from: model.spend.days, dayCount: 30) : nil
+        let series = hasReading ? SpendPanel.dailySeries(from: spend.days, dayCount: 30) : nil
         let purple = colorScheme == .dark
             ? Color(red: 0.70, green: 0.56, blue: 0.98)
             : Color(red: 0.48, green: 0.28, blue: 0.84)
@@ -322,7 +346,7 @@ struct OverviewPane: View {
                         .foregroundStyle(.secondary)
                     Color.clear.frame(width: 0, height: 0)
                 }
-                Button(action: onOpenHistory) {
+                Button { openCost(.days30) } label: {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
                         .modifier(InlineIconHover())
@@ -334,7 +358,7 @@ struct OverviewPane: View {
 
             if model.spendEnabled {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(showTotal ? total.dollars.formatted(.currency(code: "USD")) : "—")
+                    Text(showTotal ? total.dollars.formatted(.currency(code: "USD").locale(Localized.appLocale)) : "—")
                         .font(.system(size: 28, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -366,6 +390,7 @@ struct OverviewPane: View {
         }
         .frame(maxWidth: .infinity, minHeight: 112, maxHeight: .infinity, alignment: .topLeading)
         .card(tint: purple, horizontal: 14, vertical: 12)
+        .contentShape(Rectangle()).onTapGesture { if model.spendEnabled { openCost(.days30) } }
     }
 
     private func partialSpendBadge(warning: SpendReadingWarning) -> some View {
@@ -400,7 +425,9 @@ struct OverviewPane: View {
         }
         return NoticeCallout(
             icon: isAlert ? "exclamationmark.triangle" : "info.circle",
-            text: SpendCopy.diagnostic(warning, summary: model.spend, total: total),
+            text: warning == .partial && model.syncProblems > 0
+                ? L("Sync incomplete. Check Sources & sync in Usage.", "Ufullstendig synkronisering. Sjekk Kilder og synkronisering i Bruk.")
+                : SpendCopy.diagnostic(warning, summary: model.spend, total: total),
             tint: isAlert ? .orange : .secondary
         )
     }
@@ -426,6 +453,18 @@ struct OverviewPane: View {
         .padding(.vertical, 28)
         .frame(maxWidth: .infinity)
         .card()
+    }
+}
+
+struct UsageDevicePicker: View {
+    @Bindable var model: AppModel
+    var body: some View {
+        Picker("Mac", selection: $model.usageDevice) {
+            Text(L("All Macs", "Alle Macer")).tag(UUID?.none)
+            ForEach(model.usageDevices.keys.sorted { model.usageDeviceLabel($0) < model.usageDeviceLabel($1) }, id: \.self) { id in
+                Text(model.usageDeviceLabel(id)).tag(Optional(id))
+            }
+        }.labelsHidden().frame(maxWidth: 180).lineLimit(1)
     }
 }
 #endif

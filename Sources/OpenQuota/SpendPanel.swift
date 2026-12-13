@@ -72,7 +72,16 @@ struct SpendPanel: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 if let onOpenHistory {
-                    Button(action: onOpenHistory) {
+                    Button {
+                        model.usageDevice = model.usageDevices.isEmpty ? nil : model.localDevice
+                        model.requestedCost = switch period {
+                        case .today: .today
+                        case .yesterday: .yesterday
+                        case .sevenDays: .days7
+                        case .thirtyDays: .days30
+                        }
+                        onOpenHistory()
+                    } label: {
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 10, weight: .semibold))
                             .modifier(InlineIconHover())
@@ -335,8 +344,8 @@ enum SpendCopy {
     }
     static var settingsToggle: String { text("Read local AI tool usage logs", "Les lokale brukslogger for AI-verktøy") }
     static var settingsFooter: String {
-        text("Estimates API value on this Mac. Manage optional imports and iCloud Drive sync in Usage.",
-             "Anslår API-verdi på denne Macen. Administrer valgfri import og iCloud Drive-synkronisering under Bruk.")
+        text("Estimates API value on this Mac. Manage optional imports and folder sync in Usage.",
+             "Anslår API-verdi på denne Macen. Administrer valgfri import og mappesynkronisering under Bruk.")
     }
     static var period: String { text("Period", "Periode") }
     static func period(_ value: SpendPeriod) -> String {

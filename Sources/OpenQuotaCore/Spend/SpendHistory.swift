@@ -19,15 +19,18 @@ public struct SpendHistory: Sendable, Equatable {
 
     public private(set) var hours: [Row] = []
 
+    private var previousHours: [Row] = []
     public init() {}
 
-    public init(days: [SpendDay], calendar: Calendar = .current, hours: [SpendDay] = []) {
+    public init(days: [SpendDay], calendar: Calendar = .current, hours: [SpendDay] = [],
+                previousHours: [SpendDay] = []) {
         func row(_ item: SpendDay) -> Row {
             Row(date: item.date, device: item.device, day: Self.dayKey(item.date, calendar: calendar),
                 provider: item.provider, source: item.source, model: item.model, total: item.total)
         }
         rows = days.map(row)
         self.hours = hours.map(row)
+        self.previousHours = previousHours.map(row)
     }
 
     public func filtered(device: UUID? = nil, provider: SpendProvider? = nil, source: String? = nil) -> Self {
@@ -38,6 +41,7 @@ public struct SpendHistory: Sendable, Equatable {
         var result = Self()
         result.rows = rows.filter(matches)
         result.hours = hours.filter(matches)
+        result.previousHours = previousHours.filter(matches)
         return result
     }
 
@@ -51,6 +55,19 @@ public struct SpendHistory: Sendable, Equatable {
         rows(in: range, now: now, calendar: calendar)
             .filter { (provider == nil || $0.provider == provider) && (source == nil || $0.source == source) }
             .reduce(into: SpendTotal()) { $0.add($1.total) }
+    }
+
+    /// Compare with the preceding full calendar period. Avoid extrapolating
+    /// backwards from a partial first period or comparing with an empty window.
+    public func previousTotal(_ range: SpendHistoryRange, now: Date = Date(), calendar: Calendar = .current) -> SpendTotal? {
+        if range == .hours24 {
+            return previousHours.isEmpty ? nil : previousHours.reduce(into: SpendTotal()) { $0.add($1.total) }
+        }
+        guard range != .all, let end = range.start(now: now, firstDay: firstDay, calendar: calendar) else { return nil }
+        let count = range == .yesterday ? 1 : 1 + (calendar.dateComponents([.day], from: end, to: calendar.startOfDay(for: now)).day ?? 0)
+        guard let start = calendar.date(byAdding: .day, value: -count, to: end),
+              rows.contains(where: { $0.date <= start }) else { return nil }
+        return rows.lazy.filter { $0.date >= start && $0.date < end }.reduce(into: SpendTotal()) { $0.add($1.total) }
     }
 
     /// Sources with usage in the range, largest cost (then tokens) first.
@@ -122,7 +139,7 @@ public struct SpendHistory: Sendable, Equatable {
     }
 }
 
-public enum SpendHistoryRange: String, CaseIterable, Sendable {
+public enum SpendHistoryRange: String, CaseIterable, Sendable, Codable {
     case hours24, today, yesterday, days7, days30, days90, year, all
 
     /// Bars are days for ranges up to 90 days, weeks for a year, months for all.
@@ -188,8 +205,16 @@ public struct UsageBreakdown: Sendable {
 
 extension SpendHistory {
     public func breakdown(
-        _ range: SpendHistoryRange, now: Date = Date(), calendar: Calendar = .current
+        _ range: SpendHistoryRange, now: Date = Date(), calendar: Calendar = .current, focus: Date? = nil
     ) -> UsageBreakdown {
+        if let focus, let interval = calendar.dateInterval(of: range.granularity, for: focus) {
+            var selected = SpendHistory()
+            let points = rows(in: range, now: now, calendar: calendar).filter {
+                $0.date >= interval.start && $0.date < interval.end
+            }
+            if range == .hours24 { selected.hours = points } else { selected.rows = points }
+            return selected.breakdown(range, now: now, calendar: calendar)
+        }
         var result = UsageBreakdown()
         var sums: [SpendProvider: [Date: SpendTotal]] = [:]
         for item in buckets(range, now: now, calendar: calendar) {

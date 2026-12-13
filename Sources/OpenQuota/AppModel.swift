@@ -25,7 +25,7 @@ final class AppModel {
     private var orderedAccountIDs: Set<String> = []
     private(set) var codexLoginStatus: String?
     private(set) var codexLoginBusy = false
-    enum SettingsTab: Hashable { case overview, accounts, history, general }
+    enum SettingsTab: Hashable { case overview, accounts, history, activity, general }
 
     let isDemo: Bool
     /// Set by the popover so Settings opens straight into the Add Account sheet.
@@ -40,6 +40,33 @@ final class AppModel {
     private(set) var usageDeviceName = UserDefaults.standard.string(forKey: "usageDeviceName") ?? ""
     private(set) var usageDevices: [UUID: String] = [:]
     private(set) var syncProblems = 0
+    private(set) var syncReceived: [UUID: Date] = [:]
+    private(set) var syncMissing: [UUID: Int] = [:]
+    private(set) var syncDuplicates = 0
+    private var byDevice: [UUID: SpendHistory] = [:]
+    var usageDevice: UUID?
+    var requestedCost: SpendHistoryRange?
+    var localDevice: UUID? { UserDefaults.standard.string(forKey: "usageDeviceID").flatMap(UUID.init(uuidString:)) }
+    var usageHistory: SpendHistory { history(for: usageDevice) }
+    func history(for usageDevice: UUID?) -> SpendHistory {
+        guard let usageDevice else { return spendHistory }
+        return byDevice[usageDevice] ?? spendHistory.filtered(device: usageDevice)
+    }
+    var usageIncomplete: Bool {
+        spend.isPartial || spend.pendingFiles > 0 || spend.pricingUnavailable || spend.importUnavailable
+            || syncProblems > 0 || localOnlyDays > 0 || (usageSyncFolder != nil && usageDevices.isEmpty)
+    }
+    var overviewSpend: SpendSummary {
+        var result = spend
+        if !usageDevices.isEmpty {
+            result.days = usageHistory.rows.map {
+                SpendDay(date: $0.date, provider: $0.provider, source: $0.source, model: $0.model, total: $0.total)
+            }
+            result.hasLogs = !result.days.isEmpty || (spend.hasLogs && (usageDevice == nil || usageDevice == localDevice))
+        }
+        result.isPartial = usageIncomplete
+        return result
+    }
     private(set) var localOnlyDays = 0
     /// Combined history lives only in memory. Overview always uses the local summary.
     private(set) var spendHistory = SpendHistory()
@@ -365,6 +392,11 @@ final class AppModel {
     private func clearUsageDevices() {
         if !usageDevices.isEmpty { spendHistory = SpendHistory(days: spend.days) }
         usageDevices = [:]
+        byDevice = [:]
+        usageDevice = nil
+        syncReceived = [:]
+        syncMissing = [:]
+        syncDuplicates = 0
         syncProblems = 0
         localOnlyDays = 0
     }
@@ -394,7 +426,8 @@ final class AppModel {
 
     func usageDeviceLabel(_ id: UUID) -> String {
         if id == UsageSync.shared { return L("Multiple Macs", "Flere Macer") }
-        let name = usageDevices[id] ?? ""
+        if id == localDevice { return SpendCopy.thisMac }
+        let name = usageDevices[id] ?? "Mac"
         return "\(name) · \(id.uuidString.prefix(5))"
     }
 
@@ -423,9 +456,15 @@ final class AppModel {
             self.spend = summary
             self.spendHistory = report?.history ?? fallback?.history ?? SpendHistory(days: summary.days)
             self.usageDevices = report?.devices ?? [:]
+            self.byDevice = report?.byDevice ?? [:]
+            self.syncReceived = report?.received ?? [:]
+            self.syncMissing = report?.missing ?? [:]
+            self.syncDuplicates = report?.duplicates ?? 0
+            if let id = self.usageDevice, self.usageDevices[id] == nil { self.usageDevice = nil }
             self.syncProblems = report?.unavailableFiles ?? (sync == nil ? 0 : 1)
             self.localOnlyDays = report?.localOnlyDays ?? 0
             self.spendScanning = false
+            UsageSpendingAlerts.evaluate(history: self.spendHistory, partial: self.usageIncomplete || report == nil)
             // Catching up on older logs: keep going in short passes.
             if summary.pendingFiles > 0 {
                 try? await Task.sleep(for: .seconds(2))

@@ -38,6 +38,17 @@ final class SpendHistoryTests: XCTestCase {
         ], calendar: calendar)
     }
 
+    func testPriorPeriodAndChartSelectionRespectScopeAndCalendar() {
+        XCTAssertEqual(history.previousTotal(.today, now: now, calendar: calendar)?.dollars, 2)
+        XCTAssertEqual(history.previousTotal(.days90, now: now, calendar: calendar)?.dollars, 10)
+        XCTAssertNil(history.previousTotal(.all, now: now, calendar: calendar))
+        XCTAssertNil(history.previousTotal(.year, now: now, calendar: calendar))
+        let spike = history.filtered(provider: .claude).breakdown(.days7, now: now, calendar: calendar, focus: day(-1))
+        XCTAssertEqual(spike.models.map(\.model), ["sonnet"])
+        XCTAssertEqual(spike.total.tokens, 100)
+        XCTAssertEqual(history.breakdown(.days7, now: now, calendar: calendar, focus: day(-4)).total.events, 0)
+    }
+
     func testBreakdownCombinesSourcesPerProviderAndFillsQuietDays() {
         let report = history.breakdown(.days7, now: now, calendar: calendar)
         XCTAssertEqual(report.total.tokens, 1350)

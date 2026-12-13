@@ -1,4 +1,4 @@
-# Estimated Spend · This Mac
+# Estimated Spend and Activity
 
 Enable **Estimated Spend** in the popover (with confirmation), or turn on
 **Read local AI tool usage logs** under Settings → General.
@@ -32,14 +32,14 @@ invoice or convert subscription percentages into dollars.
   under the T3 home (default `~/.t3`). Each folder is a separate source. Antigravity
   publishes no format for these; see [Antigravity](#antigravity-experimental)
   for what is confirmed and what is inferred.
-- Today, Yesterday, or 30 calendar days including today, in the Mac's time zone,
+- Today, Yesterday, 7 or 30 calendar days including today, in the Mac's time zone,
   in the popover; a rolling 24 hours, calendar ranges or all saved history under
   **Settings → Usage**.
 - Separate totals per tool, in USD. Claude and Codex are always listed; the
   others appear once they have usage in the period.
 
 No browser, private usage endpoint, or subscription-token access is involved.
-Reading logs stays local by default. [Imports and iCloud Drive sync](usage-import.md) are separate opt-ins. The scanner reads JSONL lines transiently but retains only token counts,
+Reading logs stays local by default. [Imports and folder sync](usage-import.md) are separate opt-ins. The scanner reads JSONL lines transiently but retains only token counts,
 model IDs, timestamps, request identities and costs—not prompts or responses.
 From OpenCode's database it selects only the message id, timestamps, model,
 cost and token counts; message text is in other tables and is never queried.
@@ -52,6 +52,35 @@ The reader walks it by field number and takes out only the token counts, the
 model id, the response id and the step time; text fields are skipped by
 length and never read as text, logged or stored. A value in the model field that
 is not shaped like a model id is dropped.
+
+## Explore the dashboard
+
+Use the sliders menu in **Overview** to choose cards. Click a spending
+card to open that cost, period and computer scope in **Usage**. Hover over
+the trend to inspect a point, then click to see its token mix and models.
+Use the bookmark button to save a named combination of metric, range,
+computer, provider and source. A missing source makes its preset unavailable.
+
+Comparisons use the previous 24 hours or the preceding calendar period.
+Today compares with all of yesterday. A missing or zero baseline hides
+the change. Pricing coverage counts tokens with recorded costs or known
+rates. Older mixed totals without enough detail omit the percentage.
+
+**Activity** summarizes all available request history, with an interactive
+365-day calendar. A streak through yesterday stays current through today.
+Synced history contributes up to 90 days. Older days come from this Mac.
+
+In **This month → Cost & alerts**, enter the combined monthly cost of your
+plans in USD. The difference compares the selected month-to-date API value
+with a full month of subscriptions. The forecast multiplies the daily
+average through yesterday, including quiet days, by the days in the month.
+It never falls below observed value. Missing history can lower the estimate.
+
+Spending alerts are optional local notifications. Enable notifications and
+set a positive USD threshold on each Mac that should alert. A completed scan
+checks the unfiltered combined month, regardless of dashboard filters. An
+alert fires once per threshold per calendar month per Mac. Incomplete scans,
+sync errors or unpriced monthly requests pause alerts and forecasts.
 
 ## Codex account activity
 

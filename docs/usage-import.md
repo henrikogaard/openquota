@@ -82,14 +82,30 @@ their shared token history and give request and session IDs a unique prefix
 per custom provider. An entry in that file cannot identify a specific
 custom account.
 
-## Combine Macs with iCloud Drive
+## Combine usage across Macs
 
-In **General**, enable reading local usage. In **Usage → Sources & sync**,
-choose a dedicated, private iCloud Drive folder, enter an optional label and
-save. Repeat on each Mac with the same folder. A local folder also works,
-but only a service like iCloud Drive will move those files between Macs.
-Use Refresh after the files arrive. The Mac picker filters the combined view.
-Overview and the menu bar always show this Mac.
+Folder sync is optional and off by default. OpenQuota reads and writes local
+files. Your sync service must transfer changes in both directions.
+
+1. Enable reading local usage in **General** on each Mac.
+2. In **Usage → Sources & sync → Choose sync folder**, choose **Jottacloud**,
+   **iCloud Drive**, **Dropbox**, **Google Drive**, **OneDrive** or **Custom
+   folder**. In Jottacloud, use [Sync](https://docs.jottacloud.com/en/articles/1367104-automatic-backup-and-synchronization-from-computers).
+   Backup only uploads local changes.
+3. Choose or create a dedicated private subfolder such as `OpenQuota`. Each
+   shortcut opens the folder picker. If there are several possible locations
+   or none is detected, browse to the sync folder. Enter an optional Mac label
+   and click **Save**. Choose the same subfolder on every Mac and keep it
+   available offline.
+
+Use **Show in Finder** beside the path to check the folder. **Last local scan**
+shows when this Mac scanned usage. Each other Mac's time shows when OpenQuota
+last saw a new or changed file from it here. Check the sync service itself for
+transfer status. If files are missing or unreadable, check permissions, wait
+for downloads to finish and click **Retry** to scan again. The Mac picker
+sets the same scope in Overview and Usage. The menu bar shows this Mac.
+A missing file warning requires that this Mac has read that file previously.
+The app cannot detect a computer that has never synced.
 
 Each installation has a random ID. Each writes its own files by UTC day
 and reads the others without publishing their data again. The files hold
@@ -101,12 +117,14 @@ and are not encryption. Anyone with access to the folder can read its contents.
 The combined view reconciles the last 90 calendar days in the viewing Mac's
 time zone using that Mac's prices. Matching requests within a UTC day count
 once. When more than one Mac has a copy, **Multiple Macs** keeps the request
-separate from machine-specific totals because the original is ambiguous.
+in its own group because the original is ambiguous. Choose one Mac to see
+everything it reported, including shared copies. Individual Mac totals
+can overlap. Use **All Macs** for the combined figure.
 This depends on stable request IDs and timestamps. Older saved totals without
 request detail stay local. Unavailable files can make totals incomplete.
 
 Turning off sync stops reading and writing the folder. Saved local history,
 including imported requests, remains. Clearing local history also clears
-imported profile statistics. Neither action removes files from iCloud Drive.
+imported profile statistics. Both actions leave the sync folder intact.
 To remove those files, disable sync on all Macs and remove the usage files
 from the selected folder in Finder.
