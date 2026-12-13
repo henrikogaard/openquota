@@ -72,17 +72,17 @@ extension LocalSpendScanner {
     /// Copies replayed later can cross both local and UTC day boundaries.
     /// Move only matching copies onto the earliest date before grouping them.
     /// Keep the original rows so a richer copy still wins during reconciliation.
-    static func alignClaudeCopies(_ db: SQLiteDatabase, file: Int, days: inout Set<String>) throws {
+    static func alignClaudeCopies(_ db: SQLiteDatabase, after priorRow: Int, days: inout Set<String>) throws {
         try db.execute("CREATE INDEX IF NOT EXISTS claude_messages ON events(identity) WHERE provider = 'claude'")
         let copies = try db.prepare("""
             SELECT DISTINCT a.identity
-            FROM events a WHERE a.file = ?1 AND a.provider = 'claude' AND EXISTS (
+            FROM events a WHERE a.rowid > ?1 AND a.provider = 'claude' AND EXISTS (
                 SELECT 1 FROM events b WHERE b.provider = 'claude' AND b.identity = a.identity
                 AND (a.day != b.day OR CAST(a.ts / 86400 AS INTEGER) != CAST(b.ts / 86400 AS INTEGER))
             )
             """)
         var ids = [Int]()
-        try copies.forEach([file]) { ids.append($0.int(0)) }
+        try copies.forEach([priorRow]) { ids.append($0.int(0)) }
         guard !ids.isEmpty else { return }
         let rows = try db.prepare("""
             SELECT rowid, day, ts, request FROM events WHERE provider = 'claude' AND identity = ?1 ORDER BY ts

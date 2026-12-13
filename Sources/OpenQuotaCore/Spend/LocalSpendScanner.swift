@@ -464,6 +464,8 @@ public actor LocalSpendScanner {
             }
             try database.prepare("DELETE FROM events WHERE file = ?1").run([id])
         }
+        let matchCopies = file.provider == .claude && !file.isImport && !events.isEmpty
+        let priorRow = matchCopies ? try database.prepare("SELECT MAX(rowid) FROM events").first { $0.int(0) } : nil
         let insert = try database.prepare("""
             INSERT INTO events(file, day, ts, provider, source, model, input, cache_write_5m, cache_write_1h,
                 cache_read, output, token_fast, recorded, identity, request, sidechain, has_speed, fast, ultrafast, session)
@@ -483,8 +485,8 @@ public actor LocalSpendScanner {
                 event.sidechain, event.hasSpeed, event.fast, event.ultrafast, event.sessionID.map(fingerprint),
             ])
         }
-        if file.provider == .claude, !file.isImport, !events.isEmpty {
-            try alignClaudeCopies(database, file: id, days: &days)
+        if let priorRow {
+            try alignClaudeCopies(database, after: priorRow, days: &days)
         }
         let mark = try database.prepare("INSERT OR IGNORE INTO dirty VALUES (?1)")
         for day in days { try mark.run([day]) }

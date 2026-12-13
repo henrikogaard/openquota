@@ -204,9 +204,14 @@ struct ClaudeHistoryView: View {
                      "Mappesynkronisering deler gjenopprettet bruk fra de siste 90 dagene."))
                 .font(.callout.weight(.medium))
         }
-        Text(L("Recovery keeps request fingerprints for matching copies. To share older usage, enable history older than 90 days in Usage → Sources & sync.",
-               "Gjenoppretting beholder fingeravtrykk for å finne kopier. Del eldre bruk ved å slå på historikk eldre enn 90 dager under Bruk → Kilder og synkronisering."))
+        Text(L("Recovery keeps request fingerprints to match copies. Cache estimates stay on this Mac.",
+               "Gjenoppretting beholder fingeravtrykk for å finne kopier. Anslag fra mellomlageret blir på denne Macen."))
             .font(.callout).foregroundStyle(.secondary)
+        if !model.syncHistory {
+            Text(L("To share older usage, enable history older than 90 days in Usage → Sources & sync.",
+                   "Del eldre bruk ved å slå på historikk eldre enn 90 dager under Bruk → Kilder og synkronisering."))
+                .font(.callout).foregroundStyle(.secondary)
+        }
     }
 
     private func choose() {

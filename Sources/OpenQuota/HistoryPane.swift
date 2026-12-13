@@ -184,21 +184,28 @@ struct HistoryPane: View {
     }
 
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label(L("No History Yet", "Ingen historikk ennå"), systemImage: "chart.bar.xaxis")
+        let hasStats = !model.claudeCoverage.days.isEmpty || !model.claudeCoverage.cacheTotals.isEmpty
+        return ContentUnavailableView {
+            Label(hasStats ? L("Claude statistics available", "Claude-statistikk er tilgjengelig")
+                  : L("No History Yet", "Ingen historikk ennå"), systemImage: "chart.bar.xaxis")
         } description: {
             if model.spend.isPartial {
                 Text(SpendCopy.diagnostic(.partial, summary: model.spend, total: SpendTotal()))
             } else if model.spend.pendingFiles > 0 {
                 Text(SpendCopy.catchingUp(model.spend.pendingFiles))
             }
-            Text(model.spendEnabled
-                 ? L("History builds as OpenQuota reads your local AI tool logs.",
-                     "Historikken bygges når OpenQuota leser de lokale loggene til AI-verktøyene dine.")
-                 : L("Turn on reading local AI tool logs to start saving daily token and cost totals.",
-                     "Slå på lesing av lokale brukslogger for AI-verktøy for å begynne å lagre daglige token- og kostnadstall."))
+            if hasStats {
+                Text(L("View cache estimates in Claude history. Charts and costs require individual request logs.",
+                       "Se anslag fra mellomlageret i Claude-historikk. Diagrammer og kostnader krever logger for hver forespørsel."))
+            } else {
+                Text(model.spendEnabled
+                     ? L("History builds as OpenQuota reads your local AI tool logs.",
+                         "Historikken bygges når OpenQuota leser de lokale loggene til AI-verktøyene dine.")
+                     : L("Turn on reading local AI tool logs to start saving daily token and cost totals.",
+                         "Slå på lesing av lokale brukslogger for AI-verktøy for å begynne å lagre daglige token- og kostnadstall."))
+            }
         } actions: {
-            if !model.isDemo, !model.claudeCoverage.days.isEmpty || !model.claudeCoverage.cacheTotals.isEmpty {
+            if !model.isDemo, hasStats {
                 Button(L("Claude history…", "Claude-historikk…")) { showingClaude = true }
                 Button(L("Delete History…", "Slett historikk…")) { confirmingDelete = true }
             }
@@ -206,7 +213,7 @@ struct HistoryPane: View {
                 Button(SpendCopy.enableShort) { showingConsent = true }
                     .buttonStyle(TidegaugePillButtonStyle(active: true))
             }
-        }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func openRequestedCost() {
