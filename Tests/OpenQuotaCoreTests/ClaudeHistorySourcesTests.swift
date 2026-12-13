@@ -54,7 +54,7 @@ final class ClaudeHistorySourcesTests: XCTestCase {
         _ = try directory("backup/Documents/.claude/projects")
         _ = try cache("{}", in: "backup/Documents")
 
-        let found = ClaudeHistorySources.discover(homes: [], backups: [backup], includeDesktop: false)
+        let found = ClaudeHistorySources.discover(homes: [], backups: [backup, stats], includeDesktop: false)
         XCTAssertEqual(found.problems, 0)
         XCTAssertEqual(found.caches, [stats])
         XCTAssertEqual(Set(found.logs), Set([projects, work, cowork].map { SpendLogSource(provider: .claude, directory: $0) }))

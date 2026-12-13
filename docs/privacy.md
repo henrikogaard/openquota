@@ -20,7 +20,9 @@ a read-only credential or guarantee secrecy on a compromised Mac.
 | Imported Codex profile | On request, lifetime statistics and daily buckets in the local usage database, separate from estimated spend |
 | Dashboard settings | Local preferences keep named filters with a source digest, visible cards, subscription totals, alert settings and sent thresholds. Notifications can show estimated value on the lock screen. |
 | Sync activity | The local usage database stores device IDs, folder fingerprints, file signatures and observation times to identify changes and missing files. |
-| Local spend estimates | Opt-in bounded scan; `usage.sqlite` (0600) keeps which logs were read, 92 days of per-request token counts for de-duplication, and daily token/cost totals per source and model |
+| Local spend estimates | An opt-in scan stores log paths, request metadata for 92 days by default and daily totals per source and model in `usage.sqlite` (0600). |
+| Claude history recovery | Optional Desktop, Cowork and extracted backup sources. Selection paths stay in preferences. Aggregate stats stay in the local database. While enabled, Claude request metadata is retained for duplicate matching. |
+| Extended folder sync | A separate opt-in retains request metadata for every provider and shares older requests or saved daily totals. The default sync window is 90 days. |
 
 Optional [folder sync](usage-import.md) writes plaintext usage metadata to the folder you choose. Anyone with access can read those files. Treat device labels and model IDs as shared. Turning off sync or clearing local history leaves those files in place.
 

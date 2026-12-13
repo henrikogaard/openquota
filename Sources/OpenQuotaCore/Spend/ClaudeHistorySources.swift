@@ -109,7 +109,9 @@ public struct ClaudeHistorySources: Sendable {
                 macHome = true
                 guard profiles > 0 else { problems += 1; break }
                 profiles -= 1
-                addProfile(child)
+                // FileManager can rewrite /var as /private/var while enumerating.
+                // Retain the same URL as an explicit selection of this cache.
+                addProfile(backup.appendingPathComponent(child.lastPathComponent, isDirectory: true))
             }
             if !macHome, matches + problems == before { addProfile(backup) }
         }

@@ -16,7 +16,7 @@ struct ClaudeHistoryView: View {
     init(model: AppModel) {
         self.model = model
         _desktop = State(initialValue: model.claudeDesktopHistory)
-        _backups = State(initialValue: model.claudeBackupURLs)
+        _backups = State(initialValue: model.isDemo ? [] : model.claudeBackupURLs)
     }
 
     private var canEdit: Bool { model.spendEnabled && !model.isDemo }
@@ -42,7 +42,7 @@ struct ClaudeHistoryView: View {
                     if recovery { sources } else { history(coverage) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }.id(recovery)
-            if desktop != model.claudeDesktopHistory || backups != model.claudeBackupURLs {
+            if canEdit, desktop != model.claudeDesktopHistory || backups != model.claudeBackupURLs {
                 FormActions(primary: L("Save", "Lagre"), disabled: !canEdit, action: {
                     model.configureClaudeHistory(includeDesktop: desktop, backups: backups)
                     dismiss()
@@ -69,12 +69,12 @@ struct ClaudeHistoryView: View {
                 count(.missing, days)
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(L("Request tokens", "Registrerte tokens")).font(.callout).foregroundStyle(.secondary)
-                    Text(days.contains(where: \.hasActivity) ? total.formatted(.number.locale(Localized.appLocale)) : "—")
+                    Text(days.contains(where: \.hasRequests) ? total.formatted(.number.locale(Localized.appLocale)) : "—")
                         .font(.title2.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 }.accessibilityElement(children: .combine)
             }
-            Text(L("Complete means no gaps were detected in the available local records. The account may have more activity.",
-                   "Fullstendig betyr at vi ikke fant hull i de tilgjengelige lokale loggene. Kontoen kan ha mer aktivitet."))
+            Text(L("Complete means no gaps were detected. Today and uncertain totals are partial. Missing days may simply have been quiet.",
+                   "Fullstendig betyr at vi ikke fant hull. Dagens tall og usikre tall er delvise. Dager som mangler kan ha vært uten aktivitet."))
                 .font(.callout).foregroundStyle(.secondary)
         }.card(tint: .green, padding: 16)
         if !coverage.cacheTotals.isEmpty || days.contains(where: { $0.cachedTokens != nil }) {
@@ -148,7 +148,7 @@ struct ClaudeHistoryView: View {
     }
 
     private func row(_ day: ClaudeCoverage.Day) -> some View {
-        let measured = day.hasActivity ? number(day.tokens) : nil
+        let measured = day.hasRequests ? number(day.tokens) : nil
         let estimate = day.cachedTokens.map(number)
         let unavailable = L("Unavailable", "Ikke tilgjengelig")
         return GridRow {
@@ -196,8 +196,16 @@ struct ClaudeHistoryView: View {
                    "Når du fjerner en kilde, stopper lesingen. Lagret bruk beholdes til du velger Slett historikk under Bruk."))
                 .font(.callout).foregroundStyle(.secondary)
         }.card(padding: 16).disabled(!canEdit)
-        Text(L("To share older daily totals between Macs, opt in to folder sync in Usage → Sources & sync.",
-               "Slå på mappesynkronisering under Bruk → Kilder og synkronisering for å dele eldre dagstall mellom Macer."))
+        if model.usageSyncFolder != nil, !model.isDemo {
+            Text(model.syncHistory
+                 ? L("Folder sync will share recovered usage from all dates.",
+                     "Mappesynkronisering deler gjenopprettet bruk fra alle datoer.")
+                 : L("Folder sync will share recovered usage from the last 90 days.",
+                     "Mappesynkronisering deler gjenopprettet bruk fra de siste 90 dagene."))
+                .font(.callout.weight(.medium))
+        }
+        Text(L("Recovery keeps request fingerprints for matching copies. To share older usage, enable history older than 90 days in Usage → Sources & sync.",
+               "Gjenoppretting beholder fingeravtrykk for å finne kopier. Del eldre bruk ved å slå på historikk eldre enn 90 dager under Bruk → Kilder og synkronisering."))
             .font(.callout).foregroundStyle(.secondary)
     }
 

@@ -15,6 +15,7 @@ struct HistoryPane: View {
     @State private var confirmingDelete = false
     @State private var showingConsent = false
     @State private var showingProfile = false
+    @State private var showingClaude = false
 
     @State private var showingOptions = false
     @State private var focus: Date?
@@ -99,6 +100,11 @@ struct HistoryPane: View {
                 if model.spend.importUnavailable {
                     Text(L("Cannot read the import folder.", "Kan ikke lese importmappen."))
                 }
+                if model.overlappingDays > 0 {
+                    Text(L("Some older totals may overlap. Each affected day uses the largest subtotal per provider.",
+                           "Noen eldre tall kan overlappe. For disse dagene brukes den største summen per leverandør."))
+                        .foregroundStyle(.orange)
+                }
                 if model.localOnlyDays > 0 {
                     Text(L("Some older totals are available only on this Mac.",
                            "Noen eldre totaler er bare tilgjengelige på denne Macen."))
@@ -125,6 +131,7 @@ struct HistoryPane: View {
             UsagePriceEditor(model: item.id, onSave: model.refreshUsage)
         }
         .sheet(isPresented: $showingOptions) { UsageOptionsView(model: model) }
+        .sheet(isPresented: $showingClaude) { ClaudeHistoryView(model: model) }
         .sheet(isPresented: $showingProfile) { CodexProfileView(model: model) }
         .environment(\.locale, Localized.appLocale)
         .alert(L("Delete usage history?", "Slette brukshistorikken?"), isPresented: $confirmingDelete) {
@@ -156,7 +163,16 @@ struct HistoryPane: View {
                 Button(L("Limits", "Grenser")) { metric = .limits }
             }
             Spacer()
-            Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Button(L("Claude history…", "Claude-historikk…")) { showingClaude = true }
+                    Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
+                }.fixedSize()
+                Menu(L("History", "Historikk")) {
+                    Button(L("Claude history…", "Claude-historikk…")) { showingClaude = true }
+                    Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
+                }.fixedSize()
+            }
             Button(L("Sources & sync…", "Kilder og synkronisering…")) { showingOptions = true }
             Button { price = PriceSelection(id: "") } label: { Image(systemName: "dollarsign.circle") }
                 .help(L("Model pricing", "Modellpriser")).accessibilityLabel(L("Model pricing", "Modellpriser"))
@@ -182,6 +198,10 @@ struct HistoryPane: View {
                  : L("Turn on reading local AI tool logs to start saving daily token and cost totals.",
                      "Slå på lesing av lokale brukslogger for AI-verktøy for å begynne å lagre daglige token- og kostnadstall."))
         } actions: {
+            if !model.isDemo, !model.claudeCoverage.days.isEmpty || !model.claudeCoverage.cacheTotals.isEmpty {
+                Button(L("Claude history…", "Claude-historikk…")) { showingClaude = true }
+                Button(L("Delete History…", "Slett historikk…")) { confirmingDelete = true }
+            }
             if !model.spendEnabled && !model.isDemo {
                 Button(SpendCopy.enableShort) { showingConsent = true }
                     .buttonStyle(TidegaugePillButtonStyle(active: true))
@@ -394,7 +414,7 @@ struct HistoryPane: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if let previous, value(previous) > 0, !model.usageIncomplete,
                        (metric == .tokens || (previous.unpricedEvents == 0 && total.unpricedEvents == 0)),
-                       model.usageDevices.isEmpty || model.usageDevice == model.localDevice || ![.year, .days90].contains(range) {
+                       model.usageDevices.isEmpty || model.usageDevice == model.localDevice || model.syncHistory || ![.year, .days90].contains(range) {
                         let change = (value(total) - value(previous)) / value(previous)
                         let label = change.formatted(.percent.sign(strategy: .always()).precision(.fractionLength(1)).locale(Localized.appLocale))
                         Text(label + (range == .today ? L(" vs all of yesterday", " fra hele gårsdagen")
@@ -679,6 +699,10 @@ struct HistoryPane: View {
 
     private var savedNote: String {
         if !model.usageDevices.isEmpty {
+            if model.syncHistory {
+                return L("Sync includes older days. All Macs counts shared requests once. Each Mac includes its own copies.",
+                         "Synkronisering inkluderer eldre dager. Alle Macer teller delte forespørsler én gang. Hver Mac inkluderer egne kopier.")
+            }
             return L("All Macs counts shared requests once. Each Mac includes its own copies. Sync covers 90 days. Older history is local.",
                      "Alle Macer teller delte forespørsler én gang. Hver Mac inkluderer egne kopier. Synkronisering dekker 90 dager. Eldre historikk er lokal.")
         }

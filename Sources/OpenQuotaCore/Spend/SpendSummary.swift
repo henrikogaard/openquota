@@ -119,6 +119,9 @@ public struct SpendTotal: Codable, Sendable, Equatable {
         cacheWriteTokens = try c.decodeIfPresent(Int.self, forKey: .cacheWriteTokens) ?? 0
         cacheReadTokens = try c.decodeIfPresent(Int.self, forKey: .cacheReadTokens) ?? 0
         outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+        // Saved peer totals may need the sum below before per-file validation.
+        guard [inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens].allSatisfy({ (0...Int.max / 4).contains($0) })
+        else { throw CocoaError(.coderReadCorrupt) }
         restoreCoverage(try c.decodeIfPresent(Int.self, forKey: .unpricedTokens))
     }
 }
@@ -186,6 +189,9 @@ public enum SpendReadingWarning: Equatable, Sendable {
 }
 
 public struct SpendSummary: Sendable {
+    public var claudeCaches: [ClaudeStatsCache] = []
+    public var claudeProblems = 0
+    public var partialClaudeDays = Set<String>()
     public var importUnavailable = false
     public var days: [SpendDay] = []
     public var scannedAt: Date?

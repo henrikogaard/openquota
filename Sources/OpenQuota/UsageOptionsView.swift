@@ -9,12 +9,14 @@ struct UsageOptionsView: View {
     @State private var sync: URL?
     @State private var imports: URL?
     @State private var name: String
+    @State private var includeHistory: Bool
 
     init(model: AppModel) {
         self.model = model
         _sync = State(initialValue: model.usageSyncFolder)
         _imports = State(initialValue: model.usageImportFolder)
         _name = State(initialValue: model.usageDeviceName)
+        _includeHistory = State(initialValue: model.syncHistory)
     }
 
     var body: some View {
@@ -32,10 +34,11 @@ struct UsageOptionsView: View {
                 }.padding(20)
             }
             FormActions(primary: L("Save", "Lagre"), disabled: model.isDemo, action: {
-                model.configureUsage(imports: imports, sync: sync, name: name)
+                model.configureUsage(imports: imports, sync: sync, name: name, includeHistory: includeHistory)
                 dismiss()
             }, cancel: { dismiss() })
         }
+        .onChange(of: sync) { includeHistory = false }
         .frame(minWidth: 430, idealWidth: 560, maxWidth: 720, minHeight: 320, idealHeight: 540, maxHeight: 760)
     }
 
@@ -44,8 +47,8 @@ struct UsageOptionsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Label(L("Sync usage across Macs", "Synkroniser bruk mellom Macer"), systemImage: "arrow.triangle.2.circlepath")
                     .font(.headline)
-                Text(L("To combine the last 90 days, choose the same private folder on each Mac. Use a service that syncs both ways and keep the folder available offline.",
-                       "Velg samme private mappe på hver Mac for å samle de siste 90 dagene. Bruk en tjeneste som synkroniserer begge veier, og hold mappen tilgjengelig uten nett."))
+                Text(L("Choose the same private folder on each Mac. Keep it available offline and use two-way sync. The default range is 90 days.",
+                       "Velg samme private mappe på hver Mac. Hold mappen tilgjengelig uten nett og bruk toveis synkronisering. Standardperioden er 90 dager."))
                 Text(L("In Jottacloud, use Sync. Backup only uploads files.",
                        "Bruk Synkronisering i Jottacloud. Sikkerhetskopiering laster bare opp filer."))
                     .font(.callout).foregroundStyle(.secondary)
@@ -60,6 +63,10 @@ struct UsageOptionsView: View {
                     }.fixedSize()
                 }
                 if sync != nil {
+                    Toggle(L("Include history older than 90 days", "Ta med historikk eldre enn 90 dager"), isOn: $includeHistory)
+                    Text(L("Enable on each Mac to keep matching request fingerprints and share all available usage. Older days without fingerprints share daily totals. Profile statistics stay on this Mac.",
+                           "Slå på for hver Mac for å beholde fingeravtrykk og dele all tilgjengelig bruk. For eldre dager uten fingeravtrykk deles dagstall. Profilstatistikk blir på denne Macen."))
+                        .font(.callout).foregroundStyle(.secondary)
                     LabeledContent(L("Mac label", "Navn på Mac")) {
                         TextField(L("Mac label", "Navn på Mac"), text: $name, prompt: Text(L("Automatic", "Automatisk")))
                             .labelsHidden().textFieldStyle(.roundedBorder)
@@ -108,8 +115,8 @@ struct UsageOptionsView: View {
             Text(L("Times show when this Mac saw a new or changed file. Check your sync app for transfer status.",
                    "Tidene viser når denne Macen oppdaget en ny eller endret fil. Sjekk overføringsstatus i synkroniseringsappen."))
                 .font(.caption).foregroundStyle(.secondary)
-            LabeledContent(L("Duplicates counted once under Multiple Macs (90 days)",
-                             "Duplikater telt én gang under Flere Macer (90 dager)"), value: String(model.syncDuplicates))
+            LabeledContent(L("Duplicates counted once under Multiple Macs",
+                             "Duplikater telt én gang under Flere Macer"), value: String(model.syncDuplicates))
         }.font(.callout)
     }
 
