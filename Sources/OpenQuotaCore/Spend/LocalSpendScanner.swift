@@ -870,12 +870,12 @@ public actor LocalSpendScanner {
     static func deduplicate(_ events: [SpendEvent]) -> [SpendEvent] {
         var output: [SpendEvent] = []
         var exact: [String: Int] = [:]
-        var messages: [String: [Int]] = [:]
-        for event in events {
+        var messages: [String: Int] = [:]
+        func add(_ event: SpendEvent, replay: Bool) {
             let message = "\(event.provider.rawValue):\(event.identity)"
             let key = "\(message):\(event.requestID ?? "")"
-            let collision = exact[key] ?? messages[message]?.first {
-                event.sidechain || output[$0].sidechain
+            let collision = exact[key] ?? messages[message].flatMap {
+                replay || event.sidechain || output[$0].sidechain ? $0 : nil
             }
             if let index = collision {
                 let old = output[index]
@@ -883,26 +883,49 @@ public actor LocalSpendScanner {
                 if old.sidechain != event.sidechain { replace = old.sidechain }
                 else if old.tokens.totalTokens != event.tokens.totalTokens {
                     replace = event.tokens.totalTokens > old.tokens.totalTokens
+                } else if event.provider == .claude && old.hasSpeed != event.hasSpeed {
+                    replace = event.hasSpeed
                 } else { replace = (event.hasSpeed && !old.hasSpeed) || (event.recordedUSD != nil && old.recordedUSD == nil) }
-                if replace {
-                    var kept = event
-                    if kept.recordedUSD == nil, old.sidechain == event.sidechain,
-                       old.tokens.totalTokens == event.tokens.totalTokens {
-                        kept.recordedUSD = old.recordedUSD
-                    }
-                    output[index] = kept
+                var kept = replace ? event : old
+                if replay && !event.sidechain && !old.sidechain {
+                    kept.requestID = old.requestID
+                }
+                if kept.recordedUSD == nil, old.sidechain == event.sidechain,
+                   old.tokens.totalTokens == event.tokens.totalTokens {
+                    kept.recordedUSD = old.recordedUSD ?? event.recordedUSD
                 }
                 if old.device != event.device {
-                    output[index].device = UsageSync.shared
-                    output[index].source = "\(event.provider.rawValue):shared:"
+                    kept.device = UsageSync.shared
+                    kept.source = "\(event.provider.rawValue):shared:"
                 }
+                output[index] = kept
                 exact[key] = index
             } else {
                 exact[key] = output.count
-                messages[message, default: []].append(output.count)
+                // Keep one stable fallback for an unlabelled Claude copy,
+                // without aliasing the distinct request IDs to each other.
+                if let previous = messages[message] {
+                    if event.provider == .claude, let request = event.requestID,
+                       request < (output[previous].requestID ?? "") {
+                        messages[message] = output.count
+                    }
+                } else {
+                    messages[message] = output.count
+                }
                 output.append(event)
             }
         }
+        // Establish every real Claude request before a transcript copy or
+        // sidechain can alias its key. Only retain indices into the input.
+        var replays: [Int] = []
+        for (index, event) in events.enumerated() {
+            if event.provider == .claude && (event.sidechain || (event.requestID ?? "").isEmpty) {
+                replays.append(index)
+            } else {
+                add(event, replay: false)
+            }
+        }
+        for index in replays { add(events[index], replay: true) }
         return output
     }
 
