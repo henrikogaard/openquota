@@ -459,8 +459,9 @@ struct HistoryPane: View {
                 }
             }
             if metric == .cost {
-                Text(SpendCopy.notBill + " · " + SpendCopy.recorded + " " + money(total.recordedUSD)
-                     + " · " + SpendCopy.estimated + " " + money(total.estimatedUSD))
+                let recorded = "\(SpendCopy.recorded) \(money(total.recordedUSD))"
+                let estimated = "\(SpendCopy.estimated) \(money(total.estimatedUSD))"
+                Text([SpendCopy.notBill, recorded, estimated].joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if total.unpricedEvents > 0 {
