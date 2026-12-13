@@ -55,7 +55,10 @@ final class ClaudeReplayTests: XCTestCase {
             XCTAssertEqual(local.map(\.requestID), ["a"])
             XCTAssertEqual(local.first?.recordedUSD, 1.25)
             XCTAssertEqual(local.first?.sessionID, "session")
-            for events in [local + [second], [second] + local, [replay] + pair + [second], [second] + pair + [replay]] {
+            let replayFirst = [replay] + pair + [second]
+            let replayLast = [second] + pair + [replay]
+            let orders: [[SpendEvent]] = [local + [second], [second] + local, replayFirst, replayLast]
+            for events in orders {
                 let merged = LocalSpendScanner.deduplicate(events)
                 XCTAssertEqual(merged.count, 2)
                 XCTAssertEqual(try XCTUnwrap(merged.first { $0.requestID == "a" }).tokens.output, 100)
