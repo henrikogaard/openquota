@@ -20,7 +20,9 @@ a read-only credential or guarantee secrecy on a compromised Mac.
 | Imported Codex profile | On request, lifetime statistics and daily buckets in the local usage database, separate from estimated spend |
 | Local spend estimates | Opt-in bounded scan; `usage.sqlite` (0600) keeps which logs were read, 92 days of per-request token counts for de-duplication, and daily token/cost totals per source and model |
 
-App-written private files use 0600 permissions in 0700 directories. Existing
+Optional [folder sync](usage-import.md) writes plaintext usage metadata to the folder you choose. Anyone with access can read those files. Treat device labels and model IDs as shared. Turning off sync or clearing local history leaves those files in place.
+
+Local app support files use 0600 permissions in 0700 directories. Existing
 files acquire these protections when rewritten; this is not an audit of all
 provider-owned files.
 

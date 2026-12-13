@@ -194,8 +194,7 @@ extension SpendHistory {
     ) -> [FootprintBucket] {
         var sums: [Date: Footprint] = [:]
         for row in rows(in: range, now: now, calendar: calendar) {
-            guard let date = Self.date(row.day, calendar: calendar),
-                  let start = calendar.dateInterval(of: range.granularity, for: date)?.start else { continue }
+            guard let start = calendar.dateInterval(of: range.granularity, for: row.date)?.start else { continue }
             sums[start, default: Footprint()].add(Footprint(row.total, model: row.model, factors: factors))
         }
         return sums.filter { $0.value.tokens > 0 }

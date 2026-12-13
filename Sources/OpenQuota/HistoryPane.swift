@@ -5,7 +5,7 @@ import OpenQuotaCore
 
 /// Saved daily token and cost totals over time, by provider and model.
 struct HistoryPane: View {
-    enum Metric: Hashable { case cost, tokens, footprint }
+    enum Metric: Hashable { case cost, tokens, limits, footprint }
 
     @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
@@ -15,7 +15,10 @@ struct HistoryPane: View {
     @State private var showingConsent = false
     @State private var showingProfile = false
 
-    private var history: SpendHistory { model.spendHistory }
+    @State private var showingOptions = false
+    @State private var device: UUID?
+
+    private var history: SpendHistory { model.spendHistory.filtered(device: device) }
 
     private var summaryTint: Color {
         if metric == .tokens {
@@ -30,7 +33,14 @@ struct HistoryPane: View {
 
     var body: some View {
         Group {
-            if history.isEmpty {
+            if metric == .limits {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        controls
+                        UsageCoverageView(model: model)
+                    }.padding(20)
+                }
+            } else if model.spendHistory.isEmpty {
                 emptyState
             } else {
                 ScrollView {
@@ -50,19 +60,33 @@ struct HistoryPane: View {
             }
         }
         .safeAreaInset(edge: .top) {
-            if model.subscriptionConnections.contains(where: { $0.kind == .codexAppServer }) {
-                Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
-                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 20)
-            }
+            VStack(alignment: .leading, spacing: 5) {
+                header
+                if model.syncProblems > 0 {
+                    Text(L("Sync incomplete. Check folder access and iCloud downloads.",
+                           "Ufullstendig synkronisering. Sjekk mappetilgang og iCloud-nedlastinger."))
+                }
+                if model.spend.importUnavailable {
+                    Text(L("Cannot read the import folder.", "Kan ikke lese importmappen."))
+                }
+                if model.localOnlyDays > 0 {
+                    Text(L("Some older totals are available only on this Mac.",
+                           "Noen eldre totaler er bare tilgjengelige på denne Macen."))
+                }
+            }.font(.callout).padding(.horizontal, 20).padding(.top, 12)
         }
+        .onChange(of: model.usageDevices) {
+            if let device, model.usageDevices[device] == nil { self.device = nil }
+        }
+        .sheet(isPresented: $showingOptions) { UsageOptionsView(model: model) }
         .sheet(isPresented: $showingProfile) { CodexProfileView(model: model) }
         .environment(\.locale, Localized.appLocale)
         .alert(L("Delete usage history?", "Slette brukshistorikken?"), isPresented: $confirmingDelete) {
             Button(L("Cancel", "Avbryt"), role: .cancel) {}
             Button(L("Delete", "Slett"), role: .destructive) { model.deleteSpendHistory() }
         } message: {
-            Text(L("Saved daily totals are deleted. OpenQuota rebuilds what your local AI tool logs still hold; older days are gone for good.",
-                   "Lagrede dagstotaler slettes. OpenQuota bygger opp igjen det loggene til AI-verktøyene dine fortsatt har; eldre dager er borte for godt."))
+            Text(L("This deletes local usage and imported profile statistics. A new scan rebuilds available logs and imports. Files in shared folders stay in place.",
+                   "Dette sletter lokal bruk og importert profilstatistikk. Ved neste skanning leses tilgjengelige logger og importer på nytt. Filer i delte mapper blir liggende."))
         }
         .alert(SpendCopy.enable, isPresented: $showingConsent) {
             Button(SpendCopy.enableShort) { model.setSpendEnabled(true) }
@@ -70,6 +94,30 @@ struct HistoryPane: View {
         } message: {
             Text(SpendCopy.privacy + "\n\n" + SpendCopy.scope)
         }
+    }
+
+    private var header: some View {
+        HStack {
+            if !model.usageDevices.isEmpty && metric != .limits {
+                Picker(L("Mac", "Mac"), selection: $device) {
+                    Text(L("All Macs", "Alle Macer")).tag(UUID?.none)
+                    ForEach(model.usageDevices.keys.sorted(by: { $0.uuidString < $1.uuidString }), id: \.self) { id in
+                        Text(model.usageDeviceLabel(id)).tag(Optional(id))
+                    }
+                }.labelsHidden().frame(maxWidth: 205)
+            }
+            if model.spendHistory.isEmpty && metric != .limits {
+                Button(L("Limits", "Grenser")) { metric = .limits }
+            }
+            Spacer()
+            if model.subscriptionConnections.contains(where: { $0.kind == .codexAppServer }) {
+                Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
+            }
+            Button(L("Sources & sync…", "Kilder og synkronisering…")) { showingOptions = true }
+            Button { model.refreshUsage() } label: { Image(systemName: "arrow.clockwise") }
+                .disabled(model.spendScanning || !model.spendEnabled || model.isDemo)
+                .accessibilityLabel(L("Refresh usage", "Oppdater bruk"))
+        }.foregroundStyle(.primary)
     }
 
     private var emptyState: some View {
@@ -103,6 +151,7 @@ struct HistoryPane: View {
 
     private var rangePills: some View {
         HStack(spacing: 5) {
+            rangePill(L("24h", "24 t"), value: .hours24)
             rangePill(L("Today", "I dag"), value: .today)
             rangePill(L("Yesterday", "I går"), value: .yesterday)
             rangePill(L("7 Days", "7 dager"), value: .days7)
@@ -126,6 +175,7 @@ struct HistoryPane: View {
 
     private var rangeSelection: some View {
         Picker(L("Range", "Periode"), selection: $range) {
+            Text(L("Past 24h", "Siste 24 t")).tag(SpendHistoryRange.hours24)
             Text(L("Today", "I dag")).tag(SpendHistoryRange.today)
             Text(L("Yesterday", "I går")).tag(SpendHistoryRange.yesterday)
             Text(L("Last 7 Days", "Siste 7 dager")).tag(SpendHistoryRange.days7)
@@ -140,6 +190,7 @@ struct HistoryPane: View {
         HStack(spacing: 5) {
             metricPill(L("Cost", "Kostnad"), value: .cost)
             metricPill(L("Tokens", "Tokens"), value: .tokens)
+            metricPill(L("Limits", "Grenser"), value: .limits)
             metricPill(L("Footprint", "Fotavtrykk"), value: .footprint)
         }
         .fixedSize()
@@ -218,7 +269,7 @@ struct HistoryPane: View {
             let palette = switch row.provider {
             case .claude: claude
             case .codex: codex
-            case .opencode, .vibe, .copilot, .antigravity: [Self.color(row.provider)]
+            default: [Self.color(row.provider)]
             }
             let index = used[row.provider, default: 0]
             colors[row.source] = palette[index % palette.count]
@@ -342,6 +393,10 @@ struct HistoryPane: View {
     }
 
     private var savedNote: String {
+        if !model.usageDevices.isEmpty {
+            return L("Up to 90 days across Macs. Older history and Overview cover this Mac. Shared requests count once under Multiple Macs.",
+                     "Opptil 90 dager på tvers av Macer. Eldre historikk og Oversikt gjelder denne Macen. Delte forespørsler telles én gang under Flere Macer.")
+        }
         let since = history.firstDay ?? ""
         return L("Daily totals saved on this Mac since \(since). Claude Code deletes its own logs after 30 days by default; OpenQuota keeps these totals. Costs are API-rate estimates, not your bill.",
                  "Dagstotaler lagret på denne Macen siden \(since). Claude Code sletter sine egne logger etter 30 dager som standard; OpenQuota beholder disse tallene. Kostnadene er anslag etter API-pris, ikke fakturaen din.")
@@ -368,9 +423,13 @@ struct HistoryPane: View {
         case .claude: "Claude"
         case .codex: "Codex"
         case .opencode: "OpenCode"
+        case .opencodeConsole: "OpenCode Console"
         case .vibe: "Vibe"
+        case .mistralVibeCLI: "Mistral Vibe CLI"
         case .copilot: "Copilot"
         case .antigravity: "Antigravity"
+        case .custom: L("Custom", "Egendefinert")
+        default: SpecLibrary.all.first { $0.id == provider.rawValue }?.displayName ?? provider.rawValue.capitalized
         }
     }
 
@@ -382,6 +441,7 @@ struct HistoryPane: View {
         case .vibe: .purple
         case .copilot: .gray
         case .antigravity: .indigo
+        default: .teal
         }
     }
 }

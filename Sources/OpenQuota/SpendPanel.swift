@@ -12,15 +12,8 @@ struct SpendPanel: View {
     private var total: SpendTotal { model.spend.total(period: period) }
     private var hasReading: Bool { model.spend.hasReading }
 
-    /// Dominant provider color for the Tidegauge-style top-left ambient wash.
-    private var accentColor: Color {
-        if let leader = shownProviders
-            .map({ ($0, model.spend.total(provider: $0, period: period).dollars) })
-            .filter({ $0.1 > 0 })
-            .max(by: { $0.1 < $1.1 })?.0 {
-            return Self.tileAccent(leader, colorScheme: colorScheme)
-        }
-        return colorScheme == .dark
+    private var defaultAccent: Color {
+        colorScheme == .dark
             ? Color(red: 0.95, green: 0.72, blue: 0.28)
             : Color(red: 0.78, green: 0.50, blue: 0.06)
     }
@@ -60,7 +53,15 @@ struct SpendPanel: View {
     }
 
     private var spendCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let totals = model.spend.providerTotals(period: period)
+        let providers = SpendProvider.allCases.filter {
+            $0 == .claude || $0 == .codex || (totals[$0]?.events ?? 0) > 0
+        }
+        let shares = providers.map { ($0, totals[$0]?.dollars ?? 0) }.filter { $0.1 > 0 }
+        let accentColor = shares.max(by: { $0.1 < $1.1 }).map {
+            Self.tileAccent($0.0, colorScheme: colorScheme)
+        } ?? defaultAccent
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(SpendCopy.title)
                     .font(.system(size: 12, weight: .semibold))
@@ -77,8 +78,8 @@ struct SpendPanel: View {
                             .modifier(InlineIconHover())
                     }
                     .buttonStyle(.plain)
-                    .help(L("Open History", "Åpne historikk"))
-                    .accessibilityLabel(L("Open History", "Åpne historikk"))
+                    .help(L("Open Usage", "Åpne Bruk"))
+                    .accessibilityLabel(L("Open Usage", "Åpne Bruk"))
                 }
             }
 
@@ -101,10 +102,10 @@ struct SpendPanel: View {
                         .frame(height: 30)
                         .padding(.top, 1)
                 }
-                splitBar
+                SpendSplitBar(shares: shares)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), alignment: .leading)],
                           alignment: .leading, spacing: 4) {
-                    ForEach(shownProviders, id: \.self) { provider($0) }
+                    ForEach(providers, id: \.self) { provider($0, value: totals[$0] ?? SpendTotal()) }
                 }
                 .font(.system(size: 11.5))
                 if total.recordedUSD > 0 {
@@ -132,7 +133,7 @@ struct SpendPanel: View {
             HStack {
                 Text(SpendCopy.title)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accentColor)
+                    .foregroundStyle(defaultAccent)
                 Spacer()
                 Text(SpendCopy.thisMac)
                     .font(.system(size: 11))
@@ -148,7 +149,7 @@ struct SpendPanel: View {
                     .buttonStyle(TidegaugePillButtonStyle(active: true, compact: true))
             }
         }
-        .card(tint: accentColor)
+        .card(tint: defaultAccent)
     }
 
     /// Daily USD totals across the active multi-day range for the Tidegauge sparkline.
@@ -182,46 +183,15 @@ struct SpendPanel: View {
         return series.contains(where: { $0 > 0 }) ? series : nil
     }
 
-    /// Claude and Codex always; other tools once they have usage in the period.
-    private var shownProviders: [SpendProvider] {
-        SpendProvider.allCases.filter {
-            $0 == .claude || $0 == .codex || model.spend.total(provider: $0, period: period).events > 0
-        }
-    }
-
-    /// Each tool's share of the total, in the same colors as the legend.
-    @ViewBuilder private var splitBar: some View {
-        let shares = shownProviders
-            .map { ($0, model.spend.total(provider: $0, period: period).dollars) }
-            .filter { $0.1 > 0 }
-        let sum = shares.reduce(0) { $0 + $1.1 }
-        if sum > 0 {
-            GeometryReader { proxy in
-                let width = proxy.size.width - CGFloat(shares.count - 1) * 3
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.primary.opacity(0.08))
-                    HStack(spacing: 3) {
-                        ForEach(shares, id: \.0) { provider, dollars in
-                            Capsule().fill(Self.tileAccent(provider, colorScheme: colorScheme))
-                                .frame(width: max(width * dollars / sum, 4))
-                        }
-                    }
-                }
-            }
-            .frame(height: 5)
-            .accessibilityHidden(true)
-        }
-    }
-
-    private func provider(_ provider: SpendProvider) -> some View {
-        let value = model.spend.total(provider: provider, period: period)
-        return HStack(spacing: 5) {
+    private func provider(_ provider: SpendProvider, value: SpendTotal) -> some View {
+        HStack(spacing: 5) {
             Circle()
                 .fill(Self.tileAccent(provider, colorScheme: colorScheme))
                 .frame(width: 6, height: 6)
                 .accessibilityHidden(true)
             Text(HistoryPane.name(provider))
                 .foregroundStyle(.secondary)
+                .help(HistoryPane.name(provider))
             Text(value.unpricedEvents > 0 && value.pricedEvents == 0 ? "—" : money(value.dollars))
                 .fontWeight(.medium)
                 .monospacedDigit()
@@ -238,6 +208,9 @@ struct SpendPanel: View {
         case .vibe: return dark ? Color(red: 0.72, green: 0.54, blue: 0.98) : Color(red: 0.49, green: 0.28, blue: 0.82)
         case .copilot: return dark ? Color(red: 0.66, green: 0.70, blue: 0.76) : Color(red: 0.42, green: 0.46, blue: 0.52)
         case .antigravity: return dark ? Color(red: 0.56, green: 0.60, blue: 0.98) : Color(red: 0.32, green: 0.36, blue: 0.82)
+        default:
+            let palette: [Color] = [.pink, .teal, .brown, .mint, .cyan, .purple, .orange, .indigo]
+            return palette[(SpendProvider.allCases.firstIndex(of: provider) ?? 0) % palette.count]
         }
     }
 
@@ -247,6 +220,31 @@ struct SpendPanel: View {
 
     private func money(_ value: Double) -> String {
         value.formatted(.currency(code: "USD"))
+    }
+}
+
+/// Scale the gaps as well as the bars so a long tail of imports fits the tile.
+struct SpendSplitBar: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let shares: [(SpendProvider, Double)]
+
+    var body: some View {
+        let sum = shares.reduce(0) { $0 + $1.1 }
+        if sum > 0 {
+            GeometryReader { proxy in
+                let spacing = min(3, proxy.size.width / CGFloat(shares.count * 4))
+                let width = proxy.size.width - CGFloat(shares.count - 1) * spacing
+                HStack(spacing: spacing) {
+                    ForEach(shares, id: \.0) { provider, dollars in
+                        Capsule().fill(SpendPanel.tileAccent(provider, colorScheme: colorScheme))
+                            .frame(width: width * dollars / sum)
+                    }
+                }
+                .background(.primary.opacity(0.08), in: Capsule())
+            }
+            .frame(height: 5)
+            .accessibilityHidden(true)
+        }
     }
 }
 
@@ -328,17 +326,17 @@ enum SpendCopy {
     static var cancel: String { text("Cancel", "Avbryt") }
     static var intro: String { text("See the API-rate value of your local Claude, Codex and other AI tool activity.", "Se API-verdien av lokal aktivitet i Claude, Codex og andre AI-verktøy.") }
     static var privacy: String {
-        text("Opt in to read token counts, model names, timestamps and recorded costs from local session data of Claude, Codex, OpenCode, Mistral Vibe, Copilot CLI and Antigravity (experimental). Nothing is uploaded. Prompts are not retained. Turning this off clears the in-memory usage cache.",
-             "Aktiver for å lese tokenantall, modellnavn, tidspunkt og registrerte kostnader fra lokale øktdata for Claude, Codex, OpenCode, Mistral Vibe, Copilot CLI og Antigravity (eksperimentell). Ingenting lastes opp. Ledetekster lagres ikke. Deaktivering tømmer bruksmellomlageret.")
+        text("OpenQuota reads local AI tool logs for token counts, model names, times and costs. Prompts are never saved. Usage stays on this Mac unless you enable folder sync.",
+             "OpenQuota leser lokale AI-logger for tokenantall, modellnavn, tidspunkt og kostnader. Ledetekster lagres aldri. Bruken forblir på denne Macen med mindre du aktiverer mappesynkronisering.")
     }
     static var scope: String {
-        text("Includes default CLI homes and connected configurations, not other devices. Shared histories cannot be attributed to a subscription. Prices are bundled snapshots, updated with the app—not your invoice.",
-             "Inkluderer standard CLI-mapper og tilkoblede konfigurasjoner, ikke andre enheter. Delt historikk kan ikke knyttes til et abonnement. Prisene følger appoppdateringer – dette er ikke fakturaen din.")
+        text("Includes default, connected and T3 profiles. A source may cover multiple accounts. Turning this off pauses imports and sync and keeps saved history.",
+             "Omfatter standardprofiler, tilkoblede profiler og T3-profiler. En kilde kan dekke flere kontoer. Deaktivering setter import og synkronisering på pause og beholder lagret historikk.")
     }
     static var settingsToggle: String { text("Read local AI tool usage logs", "Les lokale brukslogger for AI-verktøy") }
     static var settingsFooter: String {
-        text("Estimates API-rate value from token counts on this Mac. Nothing is uploaded, and it isn't your bill.",
-             "Anslår API-verdi fra tokenantall på denne Macen. Ingenting lastes opp, og det er ikke fakturaen din.")
+        text("Estimates API value on this Mac. Manage optional imports and iCloud Drive sync in Usage.",
+             "Anslår API-verdi på denne Macen. Administrer valgfri import og iCloud Drive-synkronisering under Bruk.")
     }
     static var period: String { text("Period", "Periode") }
     static func period(_ value: SpendPeriod) -> String {

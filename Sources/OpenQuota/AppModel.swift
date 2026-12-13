@@ -35,7 +35,13 @@ final class AppModel {
     private(set) var spendEnabled = UserDefaults.standard.bool(forKey: "localSpendEnabled")
     private(set) var spend = SpendSummary()
     private(set) var spendScanning = false
-    /// Daily totals saved on this Mac; outlives the logs it was read from.
+    private(set) var usageImportFolder = UserDefaults.standard.url(forKey: "usageImportFolder")
+    private(set) var usageSyncFolder = UserDefaults.standard.url(forKey: "usageSyncFolder")
+    private(set) var usageDeviceName = UserDefaults.standard.string(forKey: "usageDeviceName") ?? ""
+    private(set) var usageDevices: [UUID: String] = [:]
+    private(set) var syncProblems = 0
+    private(set) var localOnlyDays = 0
+    /// Combined history lives only in memory. Overview always uses the local summary.
     private(set) var spendHistory = SpendHistory()
     /// Reads logs into usage.sqlite: files already read, recent requests, daily totals.
     let spendScanner = LocalSpendScanner(
@@ -67,8 +73,9 @@ final class AppModel {
         if isDemo {
             snapshots = DemoSnapshots.all
             spendEnabled = true
-            spend = Self.demoSpend()
-            spendHistory = SpendHistory(days: spend.days)
+            let sample = Self.demoSpend()
+            spend = sample.summary
+            spendHistory = SpendHistory(days: spend.days, hours: sample.hours)
             return
         }
         // 0.2.0 kept history in a JSON file; the database replaces it and
@@ -346,12 +353,49 @@ final class AppModel {
         guard !isDemo else { return }
         spendGeneration &+= 1
         spendTask.task?.cancel()
+        if !enabled { clearUsageDevices() }
         spendEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "localSpendEnabled")
         spend = SpendSummary()
         spendScanning = false
         // Turning off stops reading logs; saved history stays until deleted.
         refreshSpend(force: true)
+    }
+
+    private func clearUsageDevices() {
+        if !usageDevices.isEmpty { spendHistory = SpendHistory(days: spend.days) }
+        usageDevices = [:]
+        syncProblems = 0
+        localOnlyDays = 0
+    }
+
+    func configureUsage(imports: URL?, sync: URL?, name: String) {
+        guard !isDemo else { return }
+        let defaults = UserDefaults.standard
+        let id = defaults.string(forKey: "usageDeviceID").flatMap(UUID.init(uuidString:)) ?? UUID()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        usageDeviceName = trimmed.isEmpty ? "Mac \(id.uuidString.prefix(5))" : String(trimmed.prefix(64))
+        usageSyncFolder = sync
+        usageImportFolder = imports
+        defaults.set(id.uuidString, forKey: "usageDeviceID")
+        defaults.set(usageDeviceName, forKey: "usageDeviceName")
+        defaults.set(sync, forKey: "usageSyncFolder")
+        defaults.set(imports, forKey: "usageImportFolder")
+        clearUsageDevices()
+        refreshUsage()
+    }
+
+    func refreshUsage() {
+        spendGeneration &+= 1
+        spendTask.task?.cancel()
+        spendScanning = false
+        refreshSpend(force: true)
+    }
+
+    func usageDeviceLabel(_ id: UUID) -> String {
+        if id == UsageSync.shared { return L("Multiple Macs", "Flere Macer") }
+        let name = usageDevices[id] ?? ""
+        return "\(name) · \(id.uuidString.prefix(5))"
     }
 
     private func refreshSpend(force: Bool = false) {
@@ -362,10 +406,23 @@ final class AppModel {
         let sources = SpendLogSource.localSources(connections: subscriptionConnections)
         let scanner = spendScanner
         spendTask.task = Task { [weak self] in
-            let summary = await scanner.scan(sources: sources)
+            let imports = self?.usageImportFolder
+            let sync = self?.usageSyncFolder.flatMap { folder -> UsageSync? in
+                guard let id = UserDefaults.standard.string(forKey: "usageDeviceID").flatMap(UUID.init(uuidString:))
+                else { return nil }
+                return UsageSync(folder: folder, id: id, name: self?.usageDeviceName ?? "")
+            }
+            let summary = await scanner.scan(sources: sources, importFolder: imports)
+            guard !Task.isCancelled else { return }
+            let ready = summary.pendingFiles == 0 && !summary.pricingUnavailable
+            let report = try? await scanner.timeline(sync: ready ? sync : nil)
+            let fallback = report == nil && sync != nil ? try? await scanner.timeline(sync: nil) : nil
             guard !Task.isCancelled, let self, self.spendEnabled, self.spendGeneration == generation else { return }
             self.spend = summary
-            self.spendHistory = SpendHistory(days: summary.days)
+            self.spendHistory = report?.history ?? fallback?.history ?? SpendHistory(days: summary.days)
+            self.usageDevices = report?.devices ?? [:]
+            self.syncProblems = report?.unavailableFiles ?? (sync == nil ? 0 : 1)
+            self.localOnlyDays = report?.localOnlyDays ?? 0
             self.spendScanning = false
             // Catching up on older logs: keep going in short passes.
             if summary.pendingFiles > 0 {
@@ -380,6 +437,7 @@ final class AppModel {
     /// still hold.
     func deleteSpendHistory() {
         guard !isDemo else { return }
+        clearUsageDevices()
         spendHistory = SpendHistory()
         spendGeneration &+= 1
         spendTask.task?.cancel()
@@ -396,6 +454,16 @@ final class AppModel {
     /// A readable name for a usage source, plus the account email when known.
     func spendSourceName(_ key: String) -> (name: String, email: String?) {
         guard let source = SpendSource(key: key) else { return (key, nil) }
+        let title = HistoryPane.name(source.provider)
+        if source.folder == "import" { return ("\(title) · Import", nil) }
+        if source.folder == "shared" { return ("\(title) · \(usageDeviceLabel(UsageSync.shared))", nil) }
+        if source.folder.hasPrefix("peer-"),
+           let id = UUID(uuidString: String(source.folder.dropFirst(5).prefix(36))) {
+            return ("\(title) · \(usageDeviceLabel(id)) · \(source.folder.suffix(4))", nil)
+        }
+        if source.folder.contains("/.t3/") {
+            return ("\(title) · T3 · \((source.folder as NSString).deletingLastPathComponent.components(separatedBy: "/").last ?? "")", nil)
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let connection = subscriptionConnections.first {
             URL(fileURLWithPath: $0.directory).standardizedFileURL.path == source.folder
@@ -440,24 +508,46 @@ final class AppModel {
                 return (L("Antigravity CLI (experimental)", "Antigravity CLI (eksperimentell)"), nil)
             }
             return (L("Antigravity app (experimental)", "Antigravity-appen (eksperimentell)"), nil)
+        default: return (title, nil)
         }
     }
 
-    private static func demoSpend() -> SpendSummary {
+    private static func demoSpend() -> (summary: SpendSummary, hours: [SpendDay]) {
         var summary = SpendSummary()
-        summary.scannedAt = Date()
+        let now = Date()
+        summary.scannedAt = now
         summary.hasLogs = true
-        let today = Calendar.current.startOfDay(for: Date())
-        for (offset, claude, codex) in [(0, 3.84, 1.26), (-1, 2.19, 0.78), (-2, 4.38, 2.06)] {
-            let date = Calendar.current.date(byAdding: .day, value: offset, to: today)!
-            for (provider, dollars) in [(SpendProvider.claude, claude), (.codex, codex)] {
+        let tools: [(SpendProvider, String, Int)] = [
+            (.claude, "claude-opus-5-5", 1), (.codex, "gpt-6.3-astra", 3), (.antigravity, "gemini-4-neon", 4)
+        ]
+        var hours: [SpendDay] = []
+        for hour in 0..<72 {
+            let date = now.addingTimeInterval(-3600 * Double(hour))
+            for (provider, model, weight) in tools {
+                let units = (hour * (weight + 1) % 11 + 1) * weight
                 var total = SpendTotal()
-                total.estimatedUSD = dollars
-                total.pricedEvents = 12
-                summary.days.append(SpendDay(date: date, provider: provider, total: total))
+                total.inputTokens = 1_200 * units
+                total.cacheReadTokens = 27_000 * units
+                total.cacheWriteTokens = 355 * units
+                total.outputTokens = 680 * units
+                total.estimatedUSD = Double(units) * 0.029
+                total.savingsUSD = Double(units) * 0.11
+                total.pricedEvents = units
+                total.sessions.insert(weight * 100 + hour / 3)
+                let source = SpendSource(provider: provider, folder: "Demo", app: "").key
+                if hour < 24 {
+                    let start = Calendar.current.dateInterval(of: .hour, for: date)!.start
+                    hours.append(SpendDay(date: start, provider: provider, source: source, model: model, total: total))
+                }
+                let day = Calendar.current.startOfDay(for: date)
+                if let i = summary.days.firstIndex(where: { $0.date == day && $0.provider == provider }) {
+                    summary.days[i].total.add(total)
+                } else {
+                    summary.days.append(SpendDay(date: day, provider: provider, source: source, model: model, total: total))
+                }
             }
         }
-        return summary
+        return (summary, hours)
     }
 
     func addProfile(providerID: String, label: String, path: String) throws {
@@ -587,7 +677,7 @@ final class AppModel {
                 _ = try await CodexAppServerClient.login(
                     executable: executable,
                     codexHome: home,
-                    openAuthURL: { url in
+                    openAuthURL: { [weak self] url in
                         Task { @MainActor [weak self] in
                             guard let self, self.codexLoginGeneration == generation else { return }
                             self.codexLoginStatus = L("Complete sign-in in your browser…", "Fullfør påloggingen i nettleseren…")
@@ -652,7 +742,12 @@ final class AppModel {
         }
         try subscriptionStore.remove(id: connection.id)
         if connection.kind == .codexAppServer {
-            Task { try await spendScanner.forgetProfile(connection.id) }
+            Task {
+                do { try await spendScanner.forgetProfile(connection.id) }
+                catch {
+                    statusMessage = L("Could not delete saved profile statistics.", "Kunne ikke slette lagret profilstatistikk.")
+                }
+            }
         }
         configurationChanged()
     }

@@ -35,7 +35,7 @@ struct SettingsView: View {
                     .settingsPane()
                     .id(language)
             }
-            SwiftUI.Tab(L("History", "Historikk"), systemImage: "clock.arrow.circlepath", value: Tab.history) {
+            SwiftUI.Tab(L("Usage", "Bruk"), systemImage: "chart.bar.xaxis", value: Tab.history) {
                 HistoryPane(model: model)
                     .settingsPane()
                     .id(language)
