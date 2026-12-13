@@ -38,7 +38,7 @@ final class AppModel {
     /// Daily totals saved on this Mac; outlives the logs it was read from.
     private(set) var spendHistory = SpendHistory()
     /// Reads logs into usage.sqlite: files already read, recent requests, daily totals.
-    private let spendScanner = LocalSpendScanner(
+    let spendScanner = LocalSpendScanner(
         databaseURL: AppModel.appSupportDir.appendingPathComponent("usage.sqlite"))
     private nonisolated let spendTask = TaskBox()
     private var spendGeneration: UInt64 = 0
@@ -54,7 +54,7 @@ final class AppModel {
     private let credentials = KeychainCredentialStore()
     private let profileStore = LocalAccountProfileStore(
         url: AppModel.appSupportDir.appendingPathComponent("profiles.json"))
-    private let subscriptionStore = SubscriptionConnectionStore(
+    let subscriptionStore = SubscriptionConnectionStore(
         url: AppModel.appSupportDir.appendingPathComponent("connections.json"))
     private let claudeCLIRefreshRequests = ClaudeCLIRefreshRequests()
     private let antigravityCLIRefreshRequests = AntigravityCLIRefreshRequests()
@@ -651,6 +651,9 @@ final class AppModel {
             break
         }
         try subscriptionStore.remove(id: connection.id)
+        if connection.kind == .codexAppServer {
+            Task { try await spendScanner.forgetProfile(connection.id) }
+        }
         configurationChanged()
     }
 

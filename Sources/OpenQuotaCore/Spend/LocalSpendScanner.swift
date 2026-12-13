@@ -24,7 +24,7 @@ public actor LocalSpendScanner {
         var events = 100_000
         var seconds: TimeInterval = 10
         /// Per-request rows are kept this many days; older days keep only totals.
-        var eventDays = 40
+        var eventDays = 92
     }
 
     private struct LogFile {
@@ -82,7 +82,7 @@ public actor LocalSpendScanner {
         var appends: Bool { offset > 0 }
     }
 
-    private static let schemaVersion = 4
+    private static let schemaVersion = 5
 
     private let limits: Limits
     private let databaseURL: URL?
@@ -189,7 +189,8 @@ public actor LocalSpendScanner {
                                    parserState: work.parserState, byteBudget: remainingBytes, start: start)
             } catch {
                 result.isPartial = true
-                if error is CancellationError { incomplete = true }
+                result.fileProblems[file.provider, default: 0] += 1
+                incomplete = true
                 processed += 1
                 continue
             }
@@ -229,8 +230,10 @@ public actor LocalSpendScanner {
         result.pendingFiles = ordered.count - processed + deferred
         do {
             try database.transaction {
+                try database.prepare("SELECT day FROM dirty").forEach { affectedDays.insert($0.string(0)) }
                 affectedDays.formUnion(try Self.newlyPriceableDays(database, pricing: pricing))
                 try Self.recompute(database, days: affectedDays, pricing: pricing, calendar: calendar)
+                try database.execute("DELETE FROM dirty")
                 if result.pendingFiles == 0, !incomplete, !Task.isCancelled {
                     try Self.prune(database, now: now, keepDays: limits.eventDays, calendar: calendar)
                 }
@@ -238,10 +241,18 @@ public actor LocalSpendScanner {
         } catch {
             result.isPartial = true
         }
-        result.skippedFiles = (try? database.prepare("SELECT COUNT(*) FROM files WHERE state = 'skipped'")
-            .first { $0.int(0) }) ?? result.skippedFiles
-        result.unreadableFiles = (try? database.prepare("SELECT COUNT(*) FROM files WHERE unreadable = 1")
-            .first { $0.int(0) }) ?? 0
+        let active = Set(files.map(\.key))
+        result.skippedFiles = 0
+        do {
+            try database.prepare("SELECT key, state, unreadable FROM files WHERE state = 'skipped' OR unreadable = 1")
+                .forEach { row in
+                    let key = row.string(0)
+                    guard active.contains(key), let provider = SpendProvider(rawValue: String(key.prefix { $0 != ":" })) else { return }
+                    if row.string(1) == "skipped" { result.skippedFiles += 1 }
+                    if row.int(2) == 1 { result.unreadableFiles += 1 }
+                    result.fileProblems[provider, default: 0] += 1
+                }
+        } catch { result.isPartial = true }
         // Skipped files and unusable lines leave the totals short, until those files change.
         result.isPartial = result.isPartial || result.skippedFiles > 0 || result.unreadableFiles > 0
         result.days = (try? Self.loadDays(database, calendar: calendar)) ?? []
@@ -249,40 +260,76 @@ public actor LocalSpendScanner {
         return result
     }
 
+    public func codexProfile(_ id: UUID) throws -> CodexActivity? {
+        let row = try open().prepare("SELECT payload FROM codex_profiles WHERE id = ?1")
+        guard let data = try row.first([id.uuidString], { $0.data(0) }) else { return nil }
+        return try JSONDecoder().decode(CodexActivity.self, from: data)
+    }
+
+    public func saveProfile(_ activity: CodexActivity, id: UUID) throws -> CodexActivity {
+        try Task.checkCancellation()
+        let merged = activity.incorporating(try codexProfile(id))
+        let data = try JSONEncoder().encode(merged)
+        try open().prepare("INSERT OR REPLACE INTO codex_profiles VALUES (?1, ?2)")
+            .run([id.uuidString, String(decoding: data, as: UTF8.self)])
+        return merged
+    }
+
+    public func forgetProfile(_ id: UUID) throws {
+        try open().prepare("DELETE FROM codex_profiles WHERE id = ?1").run([id.uuidString])
+    }
+
     // MARK: Database
 
     private func open() throws -> SQLiteDatabase {
         if let database { return database }
         let database = try SQLiteDatabase(url: databaseURL)
-        if database.userVersion != Self.schemaVersion {
-            try database.execute("""
-                DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS events;
-                DROP TABLE IF EXISTS days; DROP TABLE IF EXISTS pruned_days; DROP TABLE IF EXISTS pruned;
-                PRAGMA auto_vacuum = INCREMENTAL; VACUUM;
-                CREATE TABLE files(
-                    id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
-                    mtime REAL NOT NULL, state TEXT NOT NULL, offset INTEGER NOT NULL,
-                    lines INTEGER NOT NULL, parser TEXT, unreadable INTEGER NOT NULL);
-                CREATE TABLE events(
-                    file INTEGER NOT NULL, day TEXT NOT NULL, ts REAL NOT NULL, provider TEXT NOT NULL,
-                    source TEXT NOT NULL, model TEXT NOT NULL,
-                    input INTEGER NOT NULL, cache_write_5m INTEGER NOT NULL, cache_write_1h INTEGER NOT NULL,
-                    cache_read INTEGER NOT NULL, output INTEGER NOT NULL, token_fast INTEGER NOT NULL,
-                    recorded REAL, identity INTEGER NOT NULL, request INTEGER,
-                    sidechain INTEGER NOT NULL, has_speed INTEGER NOT NULL, fast INTEGER NOT NULL,
-                    ultrafast INTEGER NOT NULL);
-                CREATE INDEX events_day ON events(day);
-                CREATE INDEX events_file ON events(file);
-                CREATE TABLE days(
-                    day TEXT NOT NULL, provider TEXT NOT NULL, source TEXT NOT NULL, model TEXT NOT NULL,
-                    estimated REAL NOT NULL, recorded REAL NOT NULL, priced INTEGER NOT NULL,
-                    unpriced INTEGER NOT NULL, input INTEGER NOT NULL, cache_write INTEGER NOT NULL,
-                    cache_read INTEGER NOT NULL, output INTEGER NOT NULL,
-                    PRIMARY KEY(day, provider, source, model));
-                CREATE TABLE pruned(day TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(day, source));
-                """)
-            try database.setUserVersion(Self.schemaVersion)
+        let version = database.userVersion
+        guard [0, 4, Self.schemaVersion].contains(version) else { throw CocoaError(.fileReadUnsupportedScheme) }
+        if version == 0 {
+            try database.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            try database.transaction {
+                try database.execute("""
+                    CREATE TABLE files(
+                        id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
+                        mtime REAL NOT NULL, state TEXT NOT NULL, offset INTEGER NOT NULL,
+                        lines INTEGER NOT NULL, parser TEXT, unreadable INTEGER NOT NULL);
+                    CREATE TABLE events(
+                        file INTEGER NOT NULL, day TEXT NOT NULL, ts REAL NOT NULL, provider TEXT NOT NULL,
+                        source TEXT NOT NULL, model TEXT NOT NULL,
+                        input INTEGER NOT NULL, cache_write_5m INTEGER NOT NULL, cache_write_1h INTEGER NOT NULL,
+                        cache_read INTEGER NOT NULL, output INTEGER NOT NULL, token_fast INTEGER NOT NULL,
+                        recorded REAL, identity INTEGER NOT NULL, request INTEGER,
+                        sidechain INTEGER NOT NULL, has_speed INTEGER NOT NULL, fast INTEGER NOT NULL,
+                        ultrafast INTEGER NOT NULL);
+                    CREATE INDEX events_day ON events(day);
+                    CREATE INDEX events_file ON events(file);
+                    CREATE TABLE days(
+                        day TEXT NOT NULL, provider TEXT NOT NULL, source TEXT NOT NULL, model TEXT NOT NULL,
+                        estimated REAL NOT NULL, recorded REAL NOT NULL, priced INTEGER NOT NULL,
+                        unpriced INTEGER NOT NULL, input INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+                        cache_read INTEGER NOT NULL, output INTEGER NOT NULL,
+                        PRIMARY KEY(day, provider, source, model));
+                    CREATE TABLE pruned(day TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(day, source));
+                    """)
+                try database.setUserVersion(4)
+            }
         }
+        if database.userVersion == 4 {
+            try database.transaction {
+                try database.execute("""
+                    ALTER TABLE events ADD COLUMN session INTEGER;
+                    CREATE INDEX events_timestamp ON events(ts);
+                    ALTER TABLE days ADD COLUMN savings REAL NOT NULL DEFAULT 0;
+                    ALTER TABLE days ADD COLUMN sessions TEXT NOT NULL DEFAULT '';
+                    CREATE TABLE dirty(day TEXT PRIMARY KEY);
+                    CREATE TABLE price_revision(value TEXT);
+                    UPDATE files SET state = 'rescan', offset = 0, parser = NULL;
+                    """)
+                try database.setUserVersion(Self.schemaVersion)
+            }
+        }
+        try database.execute("CREATE TABLE IF NOT EXISTS codex_profiles(id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         self.database = database
         return database
     }
@@ -344,8 +391,8 @@ public actor LocalSpendScanner {
         }
         let insert = try database.prepare("""
             INSERT INTO events(file, day, ts, provider, source, model, input, cache_write_5m, cache_write_1h,
-                cache_read, output, token_fast, recorded, identity, request, sidechain, has_speed, fast, ultrafast)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                cache_read, output, token_fast, recorded, identity, request, sidechain, has_speed, fast, ultrafast, session)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             """)
         for event in events {
             let day = SpendHistory.dayKey(event.timestamp, calendar: calendar)
@@ -355,9 +402,11 @@ public actor LocalSpendScanner {
                 id, day, event.timestamp.timeIntervalSince1970, event.provider.rawValue, event.source,
                 event.model, t.input, t.cacheWrite5m, t.cacheWrite1h, t.cacheRead, t.output, t.isFast,
                 event.recordedUSD, fingerprint(event.identity), event.requestID.map(fingerprint),
-                event.sidechain, event.hasSpeed, event.fast, event.ultrafast,
+                event.sidechain, event.hasSpeed, event.fast, event.ultrafast, event.sessionID.map(fingerprint),
             ])
         }
+        let mark = try database.prepare("INSERT OR IGNORE INTO dirty VALUES (?1)")
+        for day in days { try mark.run([day]) }
         return days
     }
 
@@ -388,6 +437,32 @@ public actor LocalSpendScanner {
         return days
     }
 
+    static func readEvents(_ database: SQLiteDatabase, predicate: String, arguments: [Any]) throws -> [SpendEvent] {
+        let select = try database.prepare("""
+            SELECT ts, provider, source, model, input, cache_write_5m, cache_write_1h, cache_read, output,
+                token_fast, recorded, identity, request, sidechain, has_speed, fast, ultrafast, session
+            FROM events WHERE \(predicate)
+            """)
+        var events: [SpendEvent] = []
+        try select.forEach(arguments) { row in
+            guard let provider = SpendProvider(rawValue: row.string(1)) else { return }
+            var event = SpendEvent(
+                timestamp: Date(timeIntervalSince1970: row.double(0)), provider: provider,
+                model: row.string(3),
+                tokens: TokenBreakdown(
+                    input: row.int(4), cacheWrite5m: row.int(5), cacheWrite1h: row.int(6),
+                    cacheRead: row.int(7), output: row.int(8), isFast: row.int(9) != 0),
+                recordedUSD: row.isNull(10) ? nil : row.double(10), identity: String(row.int(11)),
+                sidechain: row.int(13) != 0, hasSpeed: row.int(14) != 0,
+                fast: row.int(15) != 0, ultrafast: row.int(16) != 0)
+            event.requestID = row.isNull(12) ? nil : String(row.int(12))
+            event.source = row.string(2)
+            event.sessionID = row.isNull(17) ? nil : String(row.int(17))
+            events.append(event)
+        }
+        return events
+    }
+
     /// Rebuilds the daily totals for `days` from the requests in the database.
     /// A source whose requests for a day were already pruned keeps its totals
     /// for that day: new requests for it come from copied or resumed sessions
@@ -401,36 +476,16 @@ public actor LocalSpendScanner {
         let savedSources = try database.prepare("SELECT DISTINCT source FROM days WHERE day = ?1")
         let deleteSourceEvents = try database.prepare("DELETE FROM events WHERE day = ?1 AND source = ?2")
         let deleteSourceDay = try database.prepare("DELETE FROM days WHERE day = ?1 AND source = ?2")
-        let select = try database.prepare("""
-            SELECT ts, provider, source, model, input, cache_write_5m, cache_write_1h, cache_read, output,
-                token_fast, recorded, identity, request, sidechain, has_speed, fast, ultrafast
-            FROM events WHERE day = ?1
-            """)
         let insert = try database.prepare("""
             INSERT OR REPLACE INTO days(day, provider, source, model, estimated, recorded, priced, unpriced,
-                input, cache_write, cache_read, output)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                input, cache_write, cache_read, output, savings, sessions)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             """)
         for day in days {
             var pruned = Set<String>()
             try prunedSources.forEach([day]) { pruned.insert($0.string(0)) }
             for source in pruned { try deleteSourceEvents.run([day, source]) }
-            var events: [SpendEvent] = []
-            try select.forEach([day]) { row in
-                guard let provider = SpendProvider(rawValue: row.string(1)) else { return }
-                var event = SpendEvent(
-                    timestamp: Date(timeIntervalSince1970: row.double(0)), provider: provider,
-                    model: row.string(3),
-                    tokens: TokenBreakdown(
-                        input: row.int(4), cacheWrite5m: row.int(5), cacheWrite1h: row.int(6),
-                        cacheRead: row.int(7), output: row.int(8), isFast: row.int(9) != 0),
-                    recordedUSD: row.isNull(10) ? nil : row.double(10), identity: String(row.int(11)),
-                    sidechain: row.int(13) != 0, hasSpeed: row.int(14) != 0,
-                    fast: row.int(15) != 0, ultrafast: row.int(16) != 0)
-                event.requestID = row.isNull(12) ? nil : String(row.int(12))
-                event.source = row.string(2)
-                events.append(event)
-            }
+            let events = try readEvents(database, predicate: "day = ?1", arguments: [day])
             var stale = Set<String>()
             try savedSources.forEach([day]) { stale.insert($0.string(0)) }
             for source in stale.subtracting(pruned) { try deleteSourceDay.run([day, source]) }
@@ -439,7 +494,7 @@ public actor LocalSpendScanner {
                 try insert.run([
                     day, total.provider.rawValue, total.source, total.model, t.estimatedUSD, t.recordedUSD,
                     t.pricedEvents, t.unpricedEvents, t.inputTokens, t.cacheWriteTokens, t.cacheReadTokens,
-                    t.outputTokens,
+                    t.outputTokens, t.savingsUSD, t.sessions.sorted().map(String.init).joined(separator: ","),
                 ])
             }
         }
@@ -459,7 +514,7 @@ public actor LocalSpendScanner {
         var days: [SpendDay] = []
         try database.prepare("""
             SELECT day, provider, source, model, estimated, recorded, priced, unpriced, input, cache_write,
-                cache_read, output FROM days ORDER BY day
+                cache_read, output, savings, sessions FROM days ORDER BY day
             """).forEach { row in
             guard let date = SpendHistory.date(row.string(0), calendar: calendar),
                   let provider = SpendProvider(rawValue: row.string(1)) else { return }
@@ -472,6 +527,8 @@ public actor LocalSpendScanner {
             total.cacheWriteTokens = row.int(9)
             total.cacheReadTokens = row.int(10)
             total.outputTokens = row.int(11)
+            total.savingsUSD = row.double(12)
+            total.sessions = Set(row.string(13).split(separator: ",").compactMap { Int($0) })
             days.append(SpendDay(date: date, provider: provider, source: row.string(2), model: row.string(3), total: total))
         }
         return days
@@ -511,7 +568,7 @@ public actor LocalSpendScanner {
     /// Read to the end already, and unchanged since.
     private static func alreadyRead(_ file: LogFile, _ saved: SavedFile) -> Bool {
         saved.size == file.size && saved.modified == file.modified.timeIntervalSince1970
-            && saved.state != "partial"
+            && (saved.state == "read" || saved.state == "skipped")
     }
 
     private func discover(
@@ -704,7 +761,9 @@ public actor LocalSpendScanner {
     /// counts, so skipping one loses nothing; any other long line is unknown.
     static func oversizedLineMatters(_ provider: SpendProvider, head: Data) -> Bool {
         guard provider == .codex else { return true }
-        return head.prefix(512).range(of: Data(#""type":"response_item""#.utf8)) == nil
+        let prefix = String(decoding: head.prefix(512), as: UTF8.self)
+        let header = prefix.components(separatedBy: #""payload""#)[0]
+        return !header.contains(#""type":"response_item""#) && !header.contains(#""type":"compacted""#)
     }
 
     /// Reads a compressed log from start to end in one go: a compressed
@@ -798,6 +857,7 @@ public actor LocalSpendScanner {
             let day = Key(day: calendar.startOfDay(for: event.timestamp), source: event.source, model: event.model)
             var total = days[event.provider, default: [:]][day] ?? SpendTotal()
             total.add(event.tokens)
+            if let id = event.sessionID { total.sessions.insert(fingerprint(event.provider.rawValue + ":" + id)) }
             let cost: Double?
             if let recorded = event.recordedUSD {
                 cost = recorded

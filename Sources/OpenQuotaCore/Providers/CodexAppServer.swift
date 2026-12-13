@@ -172,6 +172,18 @@ public enum CodexAppServerClient {
         }
     }
 
+    public static func readActivity(executable: URL, codexHome: URL) async throws -> CodexActivity {
+        try await run(executable: executable, codexHome: codexHome, timeout: 30, requestTimeout: 15,
+                      environment: ProcessInfo.processInfo.environment) { session in
+            try session.initialize()
+            let account = try chatGPTAccount(from: session.request(method: "account/read", params: ["refreshToken": false]))
+            let usage = try session.request(method: "account/usage/read")
+            let owner = account.email.map { AccountIdentity.makeID(providerID: "codex", identityKey: $0.lowercased()) }
+            return try CodexActivity.decode(JSONSerialization.data(withJSONObject: usage, options: [.fragmentsAllowed]),
+                                            owner: owner)
+        }
+    }
+
     public static func login(
         executable: URL,
         codexHome: URL,
@@ -393,7 +405,7 @@ private final class CodexAppServerSession: @unchecked Sendable {
         try send(["jsonrpc": "2.0", "method": "initialized"])
     }
 
-    func request(method: String, params: [String: Any], id: Int? = nil) throws -> Any {
+    func request(method: String, params: [String: Any]? = nil, id: Int? = nil) throws -> Any {
         let requestID: Int
         if let id {
             requestID = id
@@ -404,12 +416,9 @@ private final class CodexAppServerSession: @unchecked Sendable {
             lock.unlock()
         }
         let responseDeadline = min(deadline, Date().addingTimeInterval(requestTimeout))
-        try send([
-            "jsonrpc": "2.0",
-            "id": requestID,
-            "method": method,
-            "params": params,
-        ], timeout: requestTimeout)
+        var request: [String: Any] = ["jsonrpc": "2.0", "id": requestID, "method": method]
+        request["params"] = params
+        try send(request, timeout: requestTimeout)
         while true {
             let message = try readMessage(until: responseDeadline)
             if let method = message["method"] as? String {

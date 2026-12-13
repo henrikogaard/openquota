@@ -7,7 +7,7 @@ struct SpendLogParser {
     let fileIdentity: String
     private var model = ""
     private var sessionID = ""
-    private var previous: CodexTokens?
+    private var ledger = CodexLedger()
     private var sawMeta = false
     private var childGate: Date?
     private var fast = false
@@ -28,7 +28,8 @@ struct SpendLogParser {
     struct State: Codable, Equatable {
         var model = ""
         var sessionID = ""
-        var previous: [Int]?
+        var previous: [Int]? // Before the request ledger, only four cumulative counters were saved.
+        var ledger: CodexLedger?
         var sawMeta = false
         var childGate: Date?
         var fast = false
@@ -40,14 +41,20 @@ struct SpendLogParser {
     var state: State {
         get {
             State(model: model, sessionID: sessionID,
-                  previous: previous.map { [$0.input, $0.cached, $0.output, $0.reasoning] },
+                  ledger: provider == .codex ? ledger : nil,
                   sawMeta: sawMeta, childGate: childGate, fast: fast, ultrafast: ultrafast,
                   copilotSeen: provider == .copilot ? copilotSeen.sorted() : nil)
         }
         set {
             model = newValue.model
-            sessionID = newValue.sessionID
-            previous = newValue.previous.flatMap { $0.count == 4 ? CodexTokens(input: $0[0], cached: $0[1], output: $0[2], reasoning: $0[3]) : nil }
+            // Older parser states used the absolute rollout path as a missing session id.
+            sessionID = newValue.sessionID.hasPrefix("/") ? "" : newValue.sessionID
+            ledger = newValue.ledger ?? CodexLedger()
+            if newValue.ledger == nil, let old = newValue.previous, old.count == 4,
+               old.allSatisfy({ (0...1_000_000_000_000).contains($0) }) {
+                ledger.previous = CodexTokens(input: old[0], cached: old[1], output: old[2],
+                                              reasoning: old[3], total: old[0] + old[2])
+            }
             sawMeta = newValue.sawMeta
             childGate = newValue.childGate
             fast = newValue.fast
@@ -63,23 +70,24 @@ struct SpendLogParser {
             incomplete = true
             return []
         }
-        if provider == .codex { return codex(object).map { [$0] } ?? [] }
-        if provider == .copilot { return copilot(object, lineNumber: lineNumber) }
+        if provider == .codex { return codex(object) }
+        if provider == .copilot { return copilot(object) }
         guard object["isApiErrorMessage"] as? Bool != true,
               let message = object["message"] as? [String: Any],
               let usage = message["usage"] as? [String: Any] else { return [] }
         guard let timestamp = Self.date(object["timestamp"]),
               let tokens = Self.claudeTokens(usage) else { incomplete = true; return [] }
-        let messageID = Self.text(message["id"])
-        let identity = messageID ?? "\(fileIdentity):\(lineNumber)"
+        let session = Self.text(object["sessionId"])
+        let request = Self.text(object["requestId"])
+        let identity = Self.text(message["id"]) ?? request ?? "\(session ?? logName):\(lineNumber)"
         let model = Self.text(message["model"]) ?? ""
         let cost = Self.number(object["costUSD"])
         var event = SpendEvent(
             timestamp: timestamp, provider: .claude, model: model, tokens: tokens,
             recordedUSD: cost, identity: identity,
             sidechain: object["isSidechain"] as? Bool == true,
-            hasSpeed: usage["speed"] != nil)
-        event.requestID = Self.text(object["requestId"])
+            hasSpeed: usage["speed"] != nil, sessionID: session)
+        event.requestID = request
         event.client = Self.client(object["entrypoint"])
         var events = [event]
         for (index, iteration) in ((usage["iterations"] as? [[String: Any]]) ?? []).enumerated()
@@ -98,14 +106,18 @@ struct SpendLogParser {
         return events
     }
 
+    private var logName: String { (fileIdentity as NSString).lastPathComponent }
+
     /// Copilot CLI writes per-model totals when a session shuts down. A
     /// resumed session that did nothing repeats the same totals, so identical
     /// ones count once; usage of a session still running is not there yet.
-    private mutating func copilot(_ object: [String: Any], lineNumber: Int) -> [SpendEvent] {
+    private mutating func copilot(_ object: [String: Any]) -> [SpendEvent] {
         guard object["type"] as? String == "session.shutdown",
               let data = object["data"] as? [String: Any],
               let metrics = data["modelMetrics"] as? [String: Any], !metrics.isEmpty else { return [] }
         guard let timestamp = Self.date(object["timestamp"]) else { incomplete = true; return [] }
+        let folder = (fileIdentity as NSString).deletingLastPathComponent
+        let session = Self.text((folder as NSString).lastPathComponent)
         var events: [SpendEvent] = []
         for (model, value) in metrics.sorted(by: { $0.key < $1.key }) {
             guard model.utf8.count <= 512,
@@ -115,87 +127,248 @@ struct SpendLogParser {
             let cacheWrite = Self.integer(usage["cacheWriteTokens"]) ?? 0
             // Input tokens include the ones read from cache.
             let cacheRead = min(Self.integer(usage["cacheReadTokens"]) ?? 0, input)
-            guard input + output + cacheWrite > 0,
-                  copilotSeen.insert("\(model)|\(input)|\(output)|\(cacheRead)|\(cacheWrite)").inserted else { continue }
+            let signature = "\(model)|\(input)|\(output)|\(cacheRead)|\(cacheWrite)"
+            guard input + output + cacheWrite > 0, copilotSeen.insert(signature).inserted else { continue }
             events.append(SpendEvent(
                 timestamp: timestamp, provider: .copilot, model: model,
                 tokens: TokenBreakdown(input: input - cacheRead, cacheWrite5m: cacheWrite, cacheRead: cacheRead, output: output),
-                recordedUSD: nil, identity: "\(fileIdentity):\(lineNumber):\(model)"))
+                recordedUSD: nil, identity: "\(session ?? logName):\(signature)", sessionID: session))
         }
         return events
     }
 
-    private mutating func codex(_ object: [String: Any]) -> SpendEvent? {
-        guard let payload = object["payload"] as? [String: Any] else { return nil }
+    /// Only bounded, billing-relevant state crosses a scan boundary. Identified requests
+    /// are final. Older, anonymous records wait for a snapshot to confirm the gap.
+    struct CodexLedger: Codable, Equatable {
+        var previous: CodexTokens?
+        var latest: Date?
+        var last: CodexTokens?
+        var sequenceTime: Date?
+        var sequenceStart: CodexTokens?
+        var active = false
+        var pending: [CodexRequest] = []
+        var recentResponses: [Int] = []
+
+        mutating func rebase(_ total: CodexTokens, at time: Date) {
+            previous = total
+            latest = max(time, latest ?? time)
+            pending.removeAll()
+            if total.isEmpty { sequenceStart = nil; sequenceTime = nil }
+        }
+    }
+
+    struct CodexRequest: Codable, Equatable {
+        var timestamp: Date
+        var model: String
+        var fast: Bool
+        var ultrafast: Bool
+        var usage: CodexTokens
+    }
+
+    private mutating func codex(_ object: [String: Any]) -> [SpendEvent] {
+        guard let payload = object["payload"] as? [String: Any] else { return [] }
         let type = object["type"] as? String
         if type == "session_meta", !sawMeta {
             sawMeta = true
-            sessionID = Self.text(payload["id"]) ?? fileIdentity
+            sessionID = Self.text(payload["id"]) ?? Self.text(payload["session_id"]) ?? ""
             let source = payload["source"] as? [String: Any]
             let child = Self.text(payload["forked_from_id"]) != nil
                 || Self.text(payload["parent_thread_id"]) != nil
                 || payload["thread_source"] as? String == "subagent"
                 || (source?["subagent"] != nil && !(source?["subagent"] is NSNull))
             if child { childGate = Self.date(object["timestamp"]) ?? .distantFuture }
-            return nil
+            return []
         }
         if type == "turn_context" {
+            ledger.active = false
             if let value = Self.model(payload) { model = value }
             updateTier(payload)
-            return nil
+            return []
         }
-        guard type == "event_msg" else { return nil }
-        switch payload["type"] as? String {
-        case "thread_settings_applied":
-            updateTier(payload)
-            return nil
-        case "task_started":
-            if let gate = childGate, let started = Self.number(payload["started_at"]) {
-                let threshold = gate == .distantFuture ? Self.date(object["timestamp"]) : gate
-                if let threshold, started >= threshold.timeIntervalSince1970.rounded(.down) {
-                    childGate = nil
+        if type == "event_msg" {
+            switch payload["type"] as? String {
+            case "thread_settings_applied":
+                updateTier(payload)
+                return []
+            case "task_started":
+                if let gate = childGate, let started = Self.number(payload["started_at"]) {
+                    let threshold = gate == .distantFuture ? Self.date(object["timestamp"]) : gate
+                    if let threshold, started >= threshold.timeIntervalSince1970.rounded(.down) {
+                        childGate = nil
+                        ledger.last = nil
+                    }
                 }
+                return []
+            case "token_count": break
+            default: return []
             }
-            return nil
-        case "token_count": break
-        default: return nil
+        } else if type != "token_usage_record" { return [] }
+
+        let info = payload["info"] as? [String: Any]
+        guard type == "token_usage_record" || info != nil else { return [] }
+        guard let timestamp = Self.date(object["timestamp"]) else { incomplete = true; return [] }
+        if let value = Self.model(payload) ?? info.flatMap(Self.model) { model = value }
+        // Forks can omit task_started. Parent history is copied in a burst at the
+        // fork instant, followed by a gap before the first live model response.
+        if let gate = childGate, gate != .distantFuture {
+            if timestamp.timeIntervalSince(gate) >= 1 {
+                childGate = nil
+                ledger.last = nil
+            } else {
+                childGate = max(gate, timestamp)
+            }
         }
-        guard let info = payload["info"] as? [String: Any] else { return nil }
-        let totals = (info["total_token_usage"] as? [String: Any]).flatMap(CodexTokens.init)
-        if childGate != nil {
-            previous = totals ?? previous
-            return nil
+
+        if type == "token_usage_record" {
+            guard childGate == nil else { return [] }
+            guard let usage = CodexTokens.read(payload["usage"]), !usage.isEmpty else {
+                incomplete = true
+                return []
+            }
+            updateTier(payload)
+            let request = CodexRequest(timestamp: timestamp, model: model, fast: fast, ultrafast: ultrafast, usage: usage)
+            guard let id = Self.text(payload["response_id"]) else {
+                ledger.active = false
+                guard ledger.pending.count < 256 else { incomplete = true; return [] }
+                ledger.pending.append(request)
+                return []
+            }
+            ledger.active = true
+            // Catch nearby replays before they advance the baseline. Across files
+            // and longer gaps the scanner also deduplicates by session and response.
+            let fingerprint = LocalSpendScanner.fingerprint(id)
+            guard !ledger.recentResponses.contains(fingerprint) else { return [] }
+            if ledger.recentResponses.count >= 64 { ledger.recentResponses.removeFirst() }
+            ledger.recentResponses.append(fingerprint)
+            let pending = ledger.pending
+            let advanced = pending.reduce(ledger.previous ?? CodexTokens()) { $0 + $1.usage } + usage
+            ledger.rebase(advanced, at: timestamp)
+            ledger.last = usage
+            return pending.map { event($0) } + [event(request, responseID: id)]
         }
-        if let totals, totals == previous { return nil }
-        let last = (info["last_token_usage"] as? [String: Any]).flatMap(CodexTokens.init)
-        let delta = last ?? totals.map { $0.subtracting(previous) }
-        previous = totals ?? previous
-        guard let delta, let timestamp = Self.date(object["timestamp"]) else {
+        guard let info else { return [] }
+        return snapshot(info, at: timestamp)
+    }
+
+    private mutating func snapshot(_ info: [String: Any], at time: Date) -> [SpendEvent] {
+        let total = CodexTokens.read(info["total_token_usage"])
+        let last = CodexTokens.read(info["last_token_usage"])
+        if childGate != nil || ledger.active {
+            // A paired snapshot can reset the context after compaction or resume.
+            // It is a new baseline, never a second charge for a ledger entry.
+            if let total { ledger.rebase(total, at: time) }
+            else if childGate != nil, let last, last != ledger.last {
+                ledger.rebase((ledger.previous ?? CodexTokens()) + last, at: time)
+                ledger.last = last
+            }
+            return []
+        }
+        let previous = ledger.previous
+        let latest = ledger.latest
+        let pending = ledger.pending
+        if let total { ledger.rebase(total, at: time) }
+        func supplied(_ key: String) -> Bool { info[key] != nil && !(info[key] is NSNull) }
+        guard (!supplied("total_token_usage") || total != nil), (!supplied("last_token_usage") || last != nil) else {
             incomplete = true
-            return nil
+            return []
         }
-        if let value = Self.model(payload) ?? Self.model(info) { model = value }
-        let cached = min(delta.cached, delta.input)
-        let tokens = TokenBreakdown(input: delta.input - cached, cacheRead: cached, output: delta.output)
-        guard tokens.totalTokens > 0 else { return nil }
-        let identity = [
-            sessionID.isEmpty ? fileIdentity : sessionID,
-            String(timestamp.timeIntervalSince1970),
-            model, String(delta.input), String(cached), String(delta.output), String(delta.reasoning)
-        ].joined(separator: "|")
-        return SpendEvent(
-            timestamp: timestamp, provider: .codex, model: model, tokens: tokens,
-            recordedUSD: nil, identity: identity, fast: fast, ultrafast: ultrafast)
+        if let last, last.isEmpty {
+            // A nonzero total with no token components is a context-size marker.
+            ledger.last = nil
+            return []
+        }
+        if let total, total == previous { return [] }
+        if let last, last.total != last.input + last.output { incomplete = true; return [] }
+
+        let usage: CodexTokens
+        var extra: [CodexRequest] = []
+        if let total {
+            let difference = total.subtracting(previous ?? CodexTokens())
+            if let last {
+                let restarted = total == last
+                if restarted, ledger.sequenceTime == time, ledger.sequenceStart == last {
+                    ledger.previous = previous
+                    ledger.latest = latest
+                    ledger.pending = pending
+                    return []
+                }
+                let lowered = previous.map { total.isLower(than: $0) } ?? false
+                let rewound = lowered && latest.map { time > $0 } == true
+                let valid = previous == nil || rewound ? total.subtracting(last) != nil : difference == last
+                if !restarted && !valid {
+                    guard let difference, let final = pending.last,
+                          pending.reduce(CodexTokens(), { $0 + $1.usage }) == difference,
+                          let remainder = final.usage.subtracting(last) else {
+                        if let latest, time < latest || (time == latest && lowered && !total.isEmpty) {
+                            ledger.previous = previous
+                            ledger.pending = pending
+                        }
+                        incomplete = true
+                        return []
+                    }
+                    extra = Array(pending.dropLast())
+                    if !remainder.isEmpty {
+                        var part = final
+                        part.usage = remainder
+                        extra.append(part)
+                    }
+                }
+                if restarted {
+                    ledger.sequenceTime = time
+                    ledger.sequenceStart = last
+                } else if rewound && pending.count > (pending.last?.usage == last ? 1 : 0) {
+                    incomplete = true
+                }
+                usage = last
+            } else {
+                // Older rollouts supply cumulative counts alone.
+                guard let difference else { incomplete = true; return [] }
+                usage = difference
+            }
+        } else {
+            guard let last else { incomplete = true; return [] }
+            guard last != ledger.last else { return [] }
+            ledger.rebase((previous ?? CodexTokens()) + last, at: time)
+            usage = last
+        }
+        guard !usage.isEmpty else { return [] }
+        ledger.last = usage
+        let current = CodexRequest(timestamp: time, model: model, fast: fast, ultrafast: ultrafast, usage: usage)
+        return extra.map { event($0) } + [event(current)]
+    }
+
+    private func event(_ request: CodexRequest, responseID: String? = nil) -> SpendEvent {
+        let usage = request.usage
+        let tokens = TokenBreakdown(input: usage.input - usage.cached - usage.written,
+                                    cacheWrite5m: usage.written, cacheRead: usage.cached, output: usage.output)
+        let session = sessionID.isEmpty ? nil : sessionID
+        let key = session ?? logName
+        let identity: String
+        if let responseID {
+            identity = "\(key)|response|\(responseID)"
+        } else {
+            // Keep legacy identities stable for archived copies already in history.
+            let parts = [key, String(request.timestamp.timeIntervalSince1970), request.model, String(usage.input),
+                         String(usage.cached), String(usage.output), String(usage.reasoning)]
+            identity = parts.joined(separator: "|") + (usage.written == 0 ? "" : "|\(usage.written)")
+        }
+        return SpendEvent(timestamp: request.timestamp, provider: .codex, model: request.model, tokens: tokens,
+                          recordedUSD: nil, identity: identity, fast: request.fast, ultrafast: request.ultrafast,
+                          sessionID: session)
     }
 
     private mutating func updateTier(_ payload: [String: Any]) {
         let settings = payload["thread_settings"] as? [String: Any]
-        if let tier = Self.text(settings?["service_tier"] ?? payload["service_tier"]) {
+        let value = settings?["service_tier"] ?? payload["service_tier"]
+        if let tier = Self.text(value) {
             fast = tier == "fast" || tier == "priority"
             ultrafast = tier == "ultrafast"
             if !["fast", "priority", "ultrafast", "default", "standard", "auto"].contains(tier) {
                 incomplete = true
             }
+        } else if settings != nil || value is NSNull {
+            fast = false
+            ultrafast = false
         }
     }
 
@@ -249,38 +422,47 @@ struct SpendLogParser {
             ?? text((object["metadata"] as? [String: Any])?["model"])
     }
 
-    private struct CodexTokens: Equatable {
-        var input: Int
-        var cached: Int
-        var output: Int
-        var reasoning: Int
+    struct CodexTokens: Codable, Equatable {
+        var input = 0
+        var cached = 0
+        var written = 0
+        var output = 0
+        var reasoning = 0
+        var total = 0
 
-        init(input: Int, cached: Int, output: Int, reasoning: Int) {
-            self.input = input
-            self.cached = cached
-            self.output = output
-            self.reasoning = reasoning
+        var isEmpty: Bool { input == 0 && output == 0 }
+
+        private var consistent: Bool {
+            cached >= 0 && written >= 0 && reasoning >= 0 && cached + written <= input
+                && reasoning <= output && total >= input + output
         }
 
-        init?(_ object: [String: Any]) {
-            guard let input = SpendLogParser.integer(object["input_tokens"] ?? object["prompt_tokens"] ?? object["input"] ?? 0),
+        static func read(_ value: Any?) -> Self? {
+            guard let object = value as? [String: Any],
+                  let input = SpendLogParser.integer(object["input_tokens"] ?? object["prompt_tokens"] ?? object["input"]),
                   let cached = SpendLogParser.integer(object["cached_input_tokens"] ?? object["cache_read_input_tokens"] ?? object["cached_tokens"] ?? 0),
-                  let output = SpendLogParser.integer(object["output_tokens"] ?? object["completion_tokens"] ?? object["output"] ?? 0),
-                  let reasoning = SpendLogParser.integer(object["reasoning_output_tokens"] ?? object["reasoning_tokens"] ?? 0)
-            else { return nil }
-            self.input = input
-            self.cached = cached
-            self.output = output
-            self.reasoning = reasoning
+                  let written = SpendLogParser.integer(object["cache_write_input_tokens"] ?? 0),
+                  let output = SpendLogParser.integer(object["output_tokens"] ?? object["completion_tokens"] ?? object["output"]),
+                  let reasoning = SpendLogParser.integer(object["reasoning_output_tokens"] ?? object["reasoning_tokens"] ?? 0),
+                  let total = SpendLogParser.integer(object["total_tokens"] ?? (input + output)) else { return nil }
+            let counts = Self(input: input, cached: cached, written: written, output: output, reasoning: reasoning, total: total)
+            return counts.consistent ? counts : nil
         }
 
-        func subtracting(_ other: Self?) -> Self {
-            var result = self
-            result.input = max(0, input - (other?.input ?? 0))
-            result.cached = max(0, cached - (other?.cached ?? 0))
-            result.output = max(0, output - (other?.output ?? 0))
-            result.reasoning = max(0, reasoning - (other?.reasoning ?? 0))
-            return result
+        static func + (lhs: Self, rhs: Self) -> Self {
+            Self(input: lhs.input + rhs.input, cached: lhs.cached + rhs.cached, written: lhs.written + rhs.written,
+                 output: lhs.output + rhs.output, reasoning: lhs.reasoning + rhs.reasoning, total: lhs.total + rhs.total)
+        }
+
+        func isLower(than other: Self) -> Bool {
+            input < other.input || cached < other.cached || written < other.written
+                || output < other.output || reasoning < other.reasoning || total < other.total
+        }
+
+        func subtracting(_ other: Self) -> Self? {
+            let result = Self(input: input - other.input, cached: cached - other.cached, written: written - other.written,
+                              output: output - other.output, reasoning: reasoning - other.reasoning, total: total - other.total)
+            return result.consistent ? result : nil
         }
     }
 }

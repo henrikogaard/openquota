@@ -20,7 +20,7 @@ enum VibeUsage {
         return SpendEvent(
             timestamp: timestamp, provider: .vibe, model: model,
             tokens: TokenBreakdown(input: prompt - cached, cacheRead: cached, output: completion),
-            recordedUSD: cost > 0 ? cost : nil, identity: sessionID)
+            recordedUSD: cost > 0 ? cost : nil, identity: sessionID, sessionID: sessionID)
     }
 }
 
@@ -49,6 +49,8 @@ enum OpenCodeUsage {
         let hasMessages = try database.prepare(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message'").first { $0.int(0) } != nil
         guard hasMessages else { return Page(events: [], cursor: cursor, cursorID: afterID, more: false) }
+        let hasSession = try database.prepare(
+            "SELECT 1 FROM pragma_table_info('message') WHERE name = 'session_id'").first { $0.int(0) } != nil
         let statement = try database.prepare("""
             SELECT id, time_updated,
                 json_extract(data, '$.time.created'), json_extract(data, '$.modelID'),
@@ -56,10 +58,11 @@ enum OpenCodeUsage {
                 json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.output'),
                 json_extract(data, '$.tokens.reasoning'),
                 json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cache.write'),
-                json_extract(data, '$.role') = 'assistant'
+                json_extract(data, '$.role') = 'assistant', session
             FROM (
                 -- A row whose data isn't valid JSON is passed over, not an error.
-                SELECT id, time_updated, CASE WHEN json_valid(data) THEN data END AS data
+                SELECT id, time_updated, CASE WHEN json_valid(data) THEN data END AS data,
+                    \(hasSession ? "session_id" : "NULL") AS session
                 FROM message
                 WHERE time_updated > ?1 OR (time_updated = ?1 AND id > ?2)
                 ORDER BY time_updated, id LIMIT ?3
@@ -86,7 +89,8 @@ enum OpenCodeUsage {
             page.events.append(SpendEvent(
                 timestamp: Date(timeIntervalSince1970: created / 1_000), provider: .opencode,
                 model: row.isNull(3) ? "" : String(row.string(3).prefix(512)), tokens: tokens,
-                recordedUSD: cost > 0 && cost.isFinite ? cost : nil, identity: row.string(0)))
+                recordedUSD: cost > 0 && cost.isFinite ? cost : nil, identity: row.string(0),
+                sessionID: SpendLogParser.text(row.string(11))))
         }
         page.more = rows >= limit
         return page
@@ -113,8 +117,8 @@ struct ProtobufMessage {
     }
 
     /// A copy of the first length-delimited field with this number.
-    func bytes(_ number: Int) -> Data? {
-        if case .bytes(let range)? = first(number) { return Data(data[range]) }
+    func bytes(_ number: Int, limit: Int = .max) -> Data? {
+        if case .bytes(let range)? = first(number), range.count <= limit { return Data(data[range]) }
         return nil
     }
 
@@ -126,6 +130,19 @@ struct ProtobufMessage {
 
     private func first(_ number: Int) -> Value? {
         var index = data.startIndex
+        return next(number, &index)
+    }
+
+    /// Walk repeated fields without keeping the containing blob or collecting a
+    /// potentially large array of retry messages.
+    func forEachMessage(_ number: Int, _ body: (ProtobufMessage) throws -> Void) rethrows {
+        var index = data.startIndex
+        while let value = next(number, &index) {
+            if case .bytes(let range) = value { try body(ProtobufMessage(data[range])) }
+        }
+    }
+
+    private func next(_ number: Int, _ index: inout Data.Index) -> Value? {
         while index < data.endIndex {
             guard let key = nextVarint(&index), key >> 3 > 0 else { return nil }
             let found = key >> 3 == UInt64(number)
@@ -156,6 +173,7 @@ struct ProtobufMessage {
         while index < data.endIndex, shift < 64 {
             let byte = data[index]
             index += 1
+            if shift == 63, byte > 1 { return nil }
             value |= UInt64(byte & 0x7F) << shift
             if byte & 0x80 == 0 { return value }
             shift += 7
@@ -197,75 +215,258 @@ enum AntigravityUsage {
         let live = FileManager.default.fileExists(atPath: databaseURL.path + "-wal")
         let database = try SQLiteDatabase(readOnly: databaseURL, immutable: !live)
         var usage = Usage(events: [], bytes: 0, truncated: false)
-        // Some other database in the folder: nothing to read, and not an error.
-        let tables = try database.prepare(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('gen_metadata', 'steps')")
-            .first { $0.int(0) } ?? 0
-        guard tables == 2 else { return usage }
-        // One view of the database for both tables, so a generation and its step are seen together.
+        // Keep steps and generations in one snapshot. Either table can be absent.
         try database.execute("BEGIN")
-
-        // A generation has no time of its own. The step it produced has one,
-        // and repeats the generation's response id (step.9.7).
-        var times: [Data: Date] = [:]
-        var steps = 0
-        try database.prepare("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx LIMIT ?1")
-            .forEach([stepLimit]) { row in
-                steps += 1
-                let blob = row.data(0)
-                usage.bytes += blob.count
-                guard usage.bytes <= byteBudget, !shouldStop() else { throw OutOfBudget() }
-                let step = ProtobufMessage(blob)
-                guard let id = step.message(9)?.bytes(7), !id.isEmpty, times[id] == nil,
-                      let created = step.message(1), let seconds = created.varint(1),
-                      (1_000_000_000...4_102_444_800).contains(seconds) else { return }
-                let nanos = min(created.varint(2) ?? 0, 999_999_999)
-                times[id] = Date(timeIntervalSince1970: Double(seconds) + Double(nanos) / 1_000_000_000)
-            }
-
-        var rows = 0
-        var previous: Date?
-        let generations = try database.prepare(
-            "SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx LIMIT ?1")
-        do {
-            try generations.forEach([limit + 1]) { row in
-                rows += 1
-                guard rows <= limit else { return }
-                guard usage.bytes < byteBudget, !shouldStop() else { throw OutOfBudget() }
-                let blob = row.data(1)
-                usage.bytes += blob.count
-                guard let generation = ProtobufMessage(blob).message(1), let counts = generation.message(4) else { return }
-                func count(_ field: Int) -> Int? {
-                    guard let value = counts.varint(field) else { return 0 }
-                    return value <= tokenLimit ? Int(value) : nil
-                }
-                // Input (2) leaves out the cached part (5); output (3) includes thinking.
-                guard let input = count(2), let output = count(3), let cacheRead = count(5),
-                      input + output + cacheRead > 0 else { return }
-                let id = counts.bytes(7) ?? Data()
-                // A generation whose step isn't written yet borrows the time of the one before it.
-                guard let timestamp = times[id] ?? previous else { return }
-                previous = timestamp
-                let identity = id.isEmpty ? "\(databaseURL.path)#\(row.int(0))"
-                    : id.map { String($0, radix: 16) }.joined(separator: ".")
-                usage.events.append(SpendEvent(
-                    timestamp: timestamp, provider: .antigravity, model: modelName(generation.bytes(19)),
-                    tokens: TokenBreakdown(input: input, cacheRead: cacheRead, output: output),
-                    recordedUSD: nil, identity: identity))
-            }
-        } catch is OutOfBudget {
-            usage.exhausted = true
+        var tables = Set<String>()
+        try database.prepare("""
+            SELECT name FROM sqlite_master WHERE type = 'table'
+                AND name IN ('gen_metadata', 'steps', 'trajectory_metadata_blob')
+            """).forEach { tables.insert($0.string(0)) }
+        guard tables.contains("steps") || tables.contains("gen_metadata") else { return usage }
+        let session = databaseURL.deletingPathExtension().lastPathComponent
+        let modified = try? databaseURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        var trajectory: Date?
+        if tables.contains("trajectory_metadata_blob"),
+           let data = try database.prepare("SELECT data FROM trajectory_metadata_blob LIMIT 1").first([], { $0.data(0) }) {
+            usage.bytes += data.count
+            guard usage.bytes <= byteBudget, !shouldStop() else { throw OutOfBudget() }
+            trajectory = timestamp(ProtobufMessage(data).message(2))
         }
-        usage.truncated = rows > limit || steps >= stepLimit
+
+        let limit = min(max(0, limit), 100_000)
+        var index = Index(session: session, groupLimit: stepLimit + limit)
+        var steps = 0
+        var rows = 0
+        do {
+            if tables.contains("steps") {
+                try database.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx LIMIT ?1")
+                    .forEach([stepLimit]) { row in
+                        steps += 1
+                        let data = row.data(1)
+                        usage.bytes += data.count
+                        guard usage.bytes <= byteBudget, !shouldStop() else { throw OutOfBudget() }
+                        try index.consume(ProtobufMessage(data), step: true, row: row.int(0), shouldStop: shouldStop)
+                    }
+            }
+            if tables.contains("gen_metadata") {
+                let generations = try database.prepare(
+                    "SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx LIMIT ?1")
+                do {
+                    try generations.forEach([limit + 1]) { row in
+                        rows += 1
+                        guard rows <= limit else { return }
+                        guard usage.bytes < byteBudget, !shouldStop() else { throw OutOfBudget() }
+                        let data = row.data(1)
+                        usage.bytes += data.count
+                        guard let generation = ProtobufMessage(data).message(1) else { return }
+                        try index.consume(generation, step: false, row: row.int(0), shouldStop: shouldStop)
+                    }
+                } catch is OutOfBudget {
+                    usage.exhausted = true
+                }
+            }
+        } catch is TooManyRecords {
+            usage.truncated = true
+        }
+        usage.truncated = usage.truncated || rows > limit || steps >= stepLimit
+        for (offset, group) in index.groups.enumerated() where group.parent == offset {
+            if offset > 0, offset.isMultiple(of: 256), shouldStop() { usage.exhausted = true; break }
+            // When generations are interrupted, unmatched steps may still be
+            // duplicates of later generations. Leave those for the next pass.
+            guard !usage.exhausted || group.hasGeneration, group.tokens.totalTokens > 0 else { continue }
+            guard usage.events.count < limit else { usage.truncated = true; break }
+            guard let time = group.time ?? trajectory ?? group.previousTime ?? modified else { continue }
+            usage.events.append(SpendEvent(
+                timestamp: time, provider: .antigravity, model: index.resolve(group), tokens: group.tokens,
+                recordedUSD: nil, identity: group.identity, sessionID: session))
+        }
         return usage
     }
 
-    /// Only something shaped like a model id is kept; anything else is dropped.
+    private static func timestamp(_ message: ProtobufMessage?) -> Date? {
+        guard let seconds = message?.varint(1), (1_000_000_000...4_102_444_800).contains(seconds) else { return nil }
+        let nanos = min(message?.varint(2) ?? 0, 999_999_999)
+        return Date(timeIntervalSince1970: Double(seconds) + Double(nanos) / 1_000_000_000)
+    }
+
+    private struct TooManyRecords: Error {}
+
+    private struct Model {
+        var id: UInt64
+        var name: String
+    }
+
+    /// One response may have different, overlapping sets of ids in generation,
+    /// step and retry metadata. Keep only scalar usage, never the parent blobs.
+    private struct Group {
+        var parent: Int
+        var identity: String
+        var model: Model
+        var time: Date?
+        var previousTime: Date?
+        var step: Int?
+        var hasGeneration: Bool
+        var tokens: TokenBreakdown
+
+        mutating func merge(_ other: Group) {
+            if let date = other.time { time = min(time ?? date, date) }
+            if model.name.isEmpty && (!other.model.name.isEmpty || model.id == 0)
+                || !isConcrete(model.name) && isConcrete(other.model.name) { model = other.model }
+            hasGeneration = hasGeneration || other.hasGeneration
+            previousTime = previousTime ?? other.previousTime
+            tokens.input = max(tokens.input, other.tokens.input)
+            tokens.cacheRead = max(tokens.cacheRead, other.tokens.cacheRead)
+            tokens.cacheWrite5m = max(tokens.cacheWrite5m, other.tokens.cacheWrite5m)
+            tokens.output = max(tokens.output, other.tokens.output)
+        }
+    }
+
+    private struct Index {
+        let session: String
+        let groupLimit: Int
+        var groups: [Group] = []
+        var aliases: [String: Int] = [:]
+        var names: [UInt64: String] = [:]
+        var generationModels: [Int: Model] = [:]
+        var previousTime: Date?
+        var retries = 0
+
+        mutating func consume(_ data: ProtobufMessage, step: Bool, row: Int, shouldStop: () -> Bool) throws {
+            let primary = data.message(step ? 9 : 4)
+            let model = step ? data.message(24) : data
+            let modelID = model?.varint(step ? 1 : 3) ?? 0
+            let id = modelID == 0 ? (primary?.varint(1) ?? 0) : modelID
+            let first = modelName(model?.bytes(step ? 12 : 19, limit: 128))
+            let second = modelName(model?.bytes(step ? 8 : 21, limit: 128))
+            let name = first.isEmpty || isConcrete(second) && !isConcrete(first) ? second : first
+            let declared = Model(id: id, name: name)
+            if !step && !name.isEmpty { generationModels[row] = declared }
+            if id > 0 && !name.isEmpty {
+                // Do not infer an id whose labels disagree or are opaque.
+                names[id] = isConcrete(name) && (names[id] ?? name) == name ? name : ""
+            }
+            let time = step ? timestamp(data.message(8)) ?? timestamp(data.message(1))
+                : timestamp(data.message(9)?.message(4))
+            if let primary {
+                try include(primary, model: declared, time: time, step: step, row: row, attempt: 0)
+            }
+            var attempt = 0
+            try data.forEachMessage(step ? 28 : 17) { retry in
+                retries += 1
+                guard retries <= stepLimit else { throw TooManyRecords() }
+                if retries.isMultiple(of: 128), shouldStop() { throw OutOfBudget() }
+                attempt += 1
+                if let counts = retry.message(2) {
+                    try include(counts, model: declared, time: time, step: step, row: row, attempt: attempt)
+                }
+            }
+        }
+
+        mutating func include(_ counts: ProtobufMessage, model: Model, time: Date?, step: Bool,
+                              row: Int, attempt: Int) throws {
+            func count(_ field: Int) -> Int? {
+                let n = counts.varint(field) ?? 0
+                return n <= tokenLimit ? Int(n) : nil
+            }
+            guard let input = count(2), let output = count(3), let written = count(4), let cached = count(5),
+                  let thinking = count(9), let reply = count(10), thinking + reply <= Int(tokenLimit) else { return }
+            let tokens = TokenBreakdown(input: input, cacheWrite5m: written, cacheRead: cached,
+                                        output: max(output, thinking + reply))
+            let keys = [11, 12, 7].compactMap { field -> String? in
+                guard let id = counts.bytes(field, limit: 512), !id.isEmpty else { return nil }
+                if field == 7 { return id.map { String($0, radix: 16) }.joined(separator: ".") }
+                return "\(field):\(id.base64EncodedString())"
+            }
+            guard tokens.totalTokens > 0 || !keys.isEmpty else { return }
+            let id = counts.varint(1) ?? 0
+            let actual = id == 0 || id == model.id ? model : Model(id: id, name: "")
+            let identity = keys.first ?? "\(session):\(step ? "step" : "generation"):\(row):\(attempt)"
+            let group = Group(parent: groups.count, identity: identity, model: actual, time: time,
+                              previousTime: step ? nil : previousTime, step: step ? row : nil,
+                              hasGeneration: !step, tokens: tokens)
+            var owner: Int?
+            for key in keys {
+                guard let existing = aliases[key] else { continue }
+                let root = find(existing)
+                if let current = owner, current != root {
+                    let first = min(current, root), other = max(current, root)
+                    let old = groups[other]
+                    groups[first].merge(old)
+                    groups[other].parent = first
+                    owner = first
+                } else { owner = root }
+            }
+            let index = owner ?? groups.count
+            if owner != nil { groups[index].merge(group) }
+            else {
+                guard groups.count < groupLimit else { throw TooManyRecords() }
+                groups.append(group)
+            }
+            for key in keys { aliases[key] = index }
+            if !step { previousTime = groups[index].time ?? previousTime }
+        }
+
+        mutating func find(_ index: Int) -> Int {
+            var root = index
+            while groups[root].parent != root { root = groups[root].parent }
+            groups[index].parent = root
+            return root
+        }
+
+        func resolve(_ group: Group) -> String {
+            let model = group.model
+            if !model.name.isEmpty { return model.name }
+            if let row = group.step, let generation = generationModels[row],
+               model.id == 0 || model.id == generation.id { return generation.name }
+            return names[model.id] ?? fallback[model.id] ?? ""
+        }
+    }
+
+    private static func isConcrete(_ name: String) -> Bool {
+        name.hasPrefix("gemini-") || name.hasPrefix("claude-") || name.hasPrefix("gpt-")
+    }
+
+    /// Accept compact model ids and recognizable provider display labels only.
     private static func modelName(_ data: Data?) -> String {
-        guard let data, (1...128).contains(data.count), let name = String(data: data, encoding: .utf8),
-              name.unicodeScalars.allSatisfy({ scalar in
-                  scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || "-._:/".unicodeScalars.contains(scalar))
-              }) else { return "" }
+        guard let data, var name = String(data: data, encoding: .utf8)?.lowercased(),
+              !name.hasPrefix("model_"), !name.hasPrefix("model-") else { return "" }
+        if name.contains(" ") {
+            guard name.hasPrefix("gemini ") || name.hasPrefix("claude ") || name.hasPrefix("gpt ") else { return "" }
+            name = name.replacingOccurrences(of: " (", with: "-").replacingOccurrences(of: ")", with: "")
+                .replacingOccurrences(of: " ", with: "-")
+        }
+        guard name.unicodeScalars.allSatisfy({ scalar in
+            scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || "-._:/".unicodeScalars.contains(scalar))
+        }) else { return "" }
+        if name.hasPrefix("claude-") {
+            name = name.replacingOccurrences(of: #"^claude-(\d+(?:\.\d+)?)-(sonnet|opus|haiku)"#,
+                                              with: "claude-$2-$1", options: .regularExpression)
+                .replacingOccurrences(of: ".", with: "-")
+        }
         return name
     }
+
+    /// Numeric ids observed by T3 Code v0.1.15. Explicit metadata takes
+    /// precedence, and an unknown or conflicting id remains unpriced.
+    private static let fallback: [UInt64: String] = [
+        246: "gemini-2.5-pro", 312: "gemini-2.5-flash", 313: "gemini-2.5-flash-thinking",
+        329: "gemini-2.5-flash-thinking", 330: "gemini-2.5-flash-lite",
+        281: "claude-sonnet-4", 282: "claude-sonnet-4", 290: "claude-opus-4", 291: "claude-opus-4",
+        333: "claude-sonnet-4-5", 334: "claude-sonnet-4-5", 340: "claude-haiku-4-5", 341: "claude-haiku-4-5",
+        342: "gpt-oss-120b-medium", 1026: "claude-opus-4-6", 1035: "claude-sonnet-4-6",
+        1016: "gemini-3.1-pro", 1036: "gemini-3.1-pro", 1037: "gemini-3.1-pro",
+        1018: "gemini-3-flash-preview", 1084: "gemini-3-flash-preview", 1047: "gemini-3-flash-preview",
+        1020: "gemini-3.5-flash-medium", 1021: "gemini-3.1-flash-image", 1050: "gemini-3.1-flash-lite",
+        1071: "gemini-3.6-flash-high", 1072: "gemini-3.6-flash-medium", 1073: "gemini-3.6-flash-low",
+        1132: "gemini-3.5-flash-high", 1133: "gemini-3.5-flash-high", 1187: "gemini-3.5-flash-extra-low",
+        1196: "gemini-3.6-flash", 1266: "gemini-3.6-flash",
+        1298: "gemini-3.7-flash-high", 1299: "gemini-3.7-flash-medium", 1300: "gemini-3.7-flash-low",
+        1301: "gemini-3.7-flash-tiered", 1318: "gemini-3.8-flash-high", 1319: "gemini-3.8-flash-medium",
+        1320: "gemini-3.8-flash-low", 1322: "gemini-3.8-flash-tiered", 1402: "claude-opus-5-5",
+        1417: "gemini-4-argon", 1418: "gemini-4-argon", 1419: "gemini-4-argon",
+        1427: "gemini-4-carbon", 1437: "gemini-4-carbon", 1525: "gemini-4-hydrogen",
+        1526: "gemini-4-hydrogen", 1527: "gemini-4-hydrogen", 1532: "gemini-4-neon", 1533: "gemini-4-neon",
+        1537: "gemini-pro-orchestrator-neon", 1667: "gemini-pro-orchestrator",
+        1669: "gemini-4-hydrogen-orchestrator", 1681: "gemini-pro-orchestrator-argon",
+    ]
 }

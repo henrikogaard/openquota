@@ -30,6 +30,8 @@ public enum SpendPeriod: String, CaseIterable, Sendable {
 }
 
 public struct SpendTotal: Codable, Sendable, Equatable {
+    public var savingsUSD: Double = 0
+    public var sessions = Set<Int>()
     public var estimatedUSD: Double = 0
     public var recordedUSD: Double = 0
     public var pricedEvents = 0
@@ -45,6 +47,8 @@ public struct SpendTotal: Codable, Sendable, Equatable {
     public init() {}
 
     public mutating func add(_ other: SpendTotal) {
+        savingsUSD += other.savingsUSD
+        sessions.formUnion(other.sessions)
         estimatedUSD += other.estimatedUSD
         recordedUSD += other.recordedUSD
         pricedEvents += other.pricedEvents
@@ -65,6 +69,8 @@ public struct SpendTotal: Codable, Sendable, Equatable {
     // Older saved totals have no token fields.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        savingsUSD = try c.decodeIfPresent(Double.self, forKey: .savingsUSD) ?? 0
+        sessions = try c.decodeIfPresent(Set<Int>.self, forKey: .sessions) ?? []
         estimatedUSD = try c.decodeIfPresent(Double.self, forKey: .estimatedUSD) ?? 0
         recordedUSD = try c.decodeIfPresent(Double.self, forKey: .recordedUSD) ?? 0
         pricedEvents = try c.decodeIfPresent(Int.self, forKey: .pricedEvents) ?? 0
@@ -141,6 +147,7 @@ public struct SpendSummary: Sendable {
     public var scannedAt: Date?
     public var isPartial = false
     public var pricingUnavailable = false
+    public var fileProblems: [SpendProvider: Int] = [:]
     public var filesRead = 0
     public var filesReused = 0
     /// Log files not read yet; later scans continue with them.
@@ -230,6 +237,24 @@ public struct SpendLogSource: Sendable, Hashable {
                 antigravityFolders.append(directory.appendingPathComponent("conversations"))
             }
         }
+        if let custom = environment["ANTIGRAVITY_DATA_DIR"], custom.hasPrefix("/") {
+            let root = URL(fileURLWithPath: custom)
+            antigravityFolders.append(root.lastPathComponent == "conversations" ? root : root.appendingPathComponent("conversations"))
+        }
+        let profiles = homeFor("T3CODE_HOME", fallback: ".t3")
+            .appendingPathComponent("userdata/providers/antigravity")
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        if let entries = try? FileManager.default.contentsOfDirectory(
+            at: profiles, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles) {
+            for profile in entries.prefix(100) {
+                let dir = profile.appendingPathComponent("antigravity-acp/conversations")
+                guard [profile, dir.deletingLastPathComponent(), dir].allSatisfy({ url in
+                    let values = try? url.resourceValues(forKeys: keys)
+                    return values?.isDirectory == true && values?.isSymbolicLink != true
+                }) else { continue }
+                antigravityFolders.append(dir)
+            }
+        }
         var seen = Set<SpendLogSource>()
         let logs = homes.flatMap { provider, directory in
             (provider == .claude ? ["projects"] : ["sessions", "archived_sessions"]).map {
@@ -266,6 +291,7 @@ struct SpendEvent: Sendable {
     var client = ""
     /// `SpendSource.key`, set by the scanner from the file's folder and `client`.
     var source = ""
+    var sessionID: String? = nil
 }
 
 extension ModelPricing {
