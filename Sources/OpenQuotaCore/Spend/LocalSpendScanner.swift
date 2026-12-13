@@ -35,6 +35,8 @@ public actor LocalSpendScanner {
         var size: Int
         var modified: Date
         var isImport = false
+        var recovery = false
+        var desktopClient: String?
         var key: String { "\(provider.rawValue):\(isImport ? "import:" : "")\(url.path)" }
         /// Codex compresses older rollouts to `.jsonl.zst`.
         var compressed: Bool { url.pathExtension == "zst" }
@@ -134,7 +136,8 @@ public actor LocalSpendScanner {
     /// updates the daily totals for the days they touch. Call again while
     /// `pendingFiles` is above zero to continue.
     public func scan(sources: [SpendLogSource], now: Date = Date(), calendar: Calendar = .current,
-                     importFolder: URL? = nil) -> SpendSummary {
+                     importFolder: URL? = nil, claude: ClaudeHistoryOptions = .init(),
+                     retainHistory: Bool = false) -> SpendSummary {
         let start = ContinuousClock.now
         var result = SpendSummary()
         result.scannedAt = now
@@ -155,8 +158,19 @@ public actor LocalSpendScanner {
         // short, or a read cancelled). Old requests are then kept, because a
         // log read later must still find them to be counted once.
         var incomplete = false
-        var files = discover(sources, known: known, start: start, partial: &result.isPartial,
+        let homes = sources.filter { $0.provider == .claude }.map { $0.directory.deletingLastPathComponent() }
+        let extra = ClaudeHistorySources.discover(homes: claude.includeDesktop ? homes : [], backups: claude.backups,
+                                                  includeDesktop: claude.includeDesktop, home: claude.home)
+        result.sourceCount += extra.logs.count
+        result.claudeProblems = extra.problems
+        result.isPartial = extra.problems > 0
+        do { result.partialClaudeDays = try savedClaudePartialDays() }
+        catch { result.isPartial = true; return result }
+        do { try updateClaudeCaches(extra.caches, summary: &result) } catch { result.claudeProblems += 1 }
+        var files = discover(sources + extra.logs, recovery: Set(extra.logs).subtracting(sources),
+                             known: known, start: start, partial: &result.isPartial,
                              deferred: &deferred, cutShort: &incomplete)
+        if result.isPartial, result.claudeProblems == 0, claude.enabled { result.claudeProblems += 1 }
         if let importFolder {
             do {
                 let imported = try Self.importFiles(in: importFolder)
@@ -231,7 +245,7 @@ public actor LocalSpendScanner {
             // this Mac's clock too; they count on their own day.
             var events = parsed.events
             for index in events.indices {
-                let app = file.provider == .claude ? events[index].client : ""
+                let app = file.desktopClient ?? (file.provider == .claude ? events[index].client : "")
                 events[index].source = SpendSource(provider: file.provider, folder: file.folder, app: app).key
             }
             do {
@@ -243,7 +257,7 @@ public actor LocalSpendScanner {
                         offset: parsed.endOffset, lines: parsed.lines,
                         parserState: (!file.isImport && [.claude, .vibe, .antigravity].contains(file.provider)) || file.compressed
                             ? nil : parsed.parserState,
-                        calendar: calendar)
+                        calendar: calendar, blocked: file.recovery ? result.partialClaudeDays : [])
                 }
                 affectedDays.formUnion(days)
                 if !parsed.interrupted { result.filesRead += 1 }
@@ -274,8 +288,9 @@ public actor LocalSpendScanner {
                     }
                 }
                 try database.execute("DELETE FROM dirty")
-                if result.pendingFiles == 0, !incomplete, !Task.isCancelled {
-                    try Self.prune(database, now: now, keepDays: limits.eventDays, calendar: calendar)
+                if result.pendingFiles == 0, !incomplete, !Task.isCancelled, !retainHistory {
+                    try Self.prune(database, now: now, keepDays: limits.eventDays, calendar: calendar, keepClaude: claude.enabled)
+                    if !claude.enabled { result.partialClaudeDays = try savedClaudePartialDays() }
                 }
             }
         } catch {
@@ -296,6 +311,7 @@ public actor LocalSpendScanner {
         // Skipped files and unusable lines leave the totals short, until those files change.
         result.isPartial = result.isPartial || result.skippedFiles > 0 || result.unreadableFiles > 0
         result.days = (try? Self.loadDays(database, calendar: calendar)) ?? []
+        result.claudeProblems += result.fileProblems[.claude] ?? 0
         result.hasLogs = !files.isEmpty || !result.days.isEmpty
         return result
     }
@@ -381,6 +397,14 @@ public actor LocalSpendScanner {
             }
         }
         try database.execute("CREATE TABLE IF NOT EXISTS codex_profiles(id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        if try database.prepare("SELECT 1 FROM sqlite_master WHERE name='claude_stats'").first([], { $0.int(0) }) == nil {
+            try database.transaction {
+                try database.execute("""
+                    CREATE TABLE claude_stats(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+                    INSERT OR IGNORE INTO dirty SELECT DISTINCT day FROM events;
+                    """)
+            }
+        }
         self.database = database
         return database
     }
@@ -429,7 +453,7 @@ public actor LocalSpendScanner {
     private static func saveEvents(
         _ database: SQLiteDatabase, file: LogFile, events: [SpendEvent], replacing: Bool,
         state: String, unreadable: Bool, offset: Int, lines: Int, parserState: SpendLogParser.State?,
-        calendar: Calendar
+        calendar: Calendar, blocked: Set<String>
     ) throws -> Set<String> {
         let id = try saveFile(database, file, state: state, offset: offset, lines: lines,
                               parserState: parserState, unreadable: unreadable)
@@ -440,6 +464,8 @@ public actor LocalSpendScanner {
             }
             try database.prepare("DELETE FROM events WHERE file = ?1").run([id])
         }
+        let matchCopies = file.provider == .claude && !file.isImport && !events.isEmpty
+        let priorRow = matchCopies ? try database.prepare("SELECT MAX(rowid) FROM events").first { $0.int(0) } : nil
         let insert = try database.prepare("""
             INSERT INTO events(file, day, ts, provider, source, model, input, cache_write_5m, cache_write_1h,
                 cache_read, output, token_fast, recorded, identity, request, sidechain, has_speed, fast, ultrafast, session)
@@ -447,6 +473,9 @@ public actor LocalSpendScanner {
             """)
         for event in events {
             let day = SpendHistory.dayKey(event.timestamp, calendar: calendar)
+            // A backup might contain the very requests that became a saved
+            // daily total before matching IDs were retained. Keep one total.
+            guard !blocked.contains(day) else { continue }
             days.insert(day)
             let t = event.tokens
             try insert.run([
@@ -455,6 +484,9 @@ public actor LocalSpendScanner {
                 event.recordedUSD, fingerprint(event.identity), event.requestID.map(fingerprint),
                 event.sidechain, event.hasSpeed, event.fast, event.ultrafast, event.sessionID.map(fingerprint),
             ])
+        }
+        if let priorRow {
+            try alignClaudeCopies(database, after: priorRow, days: &days)
         }
         let mark = try database.prepare("INSERT OR IGNORE INTO dirty VALUES (?1)")
         for day in days { try mark.run([day]) }
@@ -525,12 +557,13 @@ public actor LocalSpendScanner {
     }
 
     /// Drops per-request rows older than `keepDays`; their days keep their totals.
-    private static func prune(_ database: SQLiteDatabase, now: Date, keepDays: Int, calendar: Calendar) throws {
+    private static func prune(_ database: SQLiteDatabase, now: Date, keepDays: Int, calendar: Calendar, keepClaude: Bool) throws {
         let cutoff = calendar.date(byAdding: .day, value: -keepDays, to: calendar.startOfDay(for: now))!
         let key = SpendHistory.dayKey(cutoff, calendar: calendar)
-        try database.prepare("INSERT OR IGNORE INTO pruned(day, source) SELECT DISTINCT day, source FROM events WHERE day < ?1")
+        let filter = keepClaude ? "day < ?1 AND provider != 'claude'" : "day < ?1"
+        try database.prepare("INSERT OR IGNORE INTO pruned(day, source) SELECT DISTINCT day, source FROM events WHERE " + filter)
             .run([key])
-        try database.prepare("DELETE FROM events WHERE day < ?1").run([key])
+        try database.prepare("DELETE FROM events WHERE " + filter).run([key])
         try database.execute("PRAGMA incremental_vacuum")
     }
 
@@ -617,7 +650,7 @@ public actor LocalSpendScanner {
     }
 
     private func discover(
-        _ sources: [SpendLogSource], known: [String: SavedFile], start: ContinuousClock.Instant,
+        _ sources: [SpendLogSource], recovery: Set<SpendLogSource>, known: [String: SavedFile], start: ContinuousClock.Instant,
         partial: inout Bool, deferred: inout Int, cutShort: inout Bool
     ) -> [LogFile] {
         let fm = FileManager.default
@@ -638,12 +671,17 @@ public actor LocalSpendScanner {
                 if paths.insert(file.key).inserted { files.append(file) }
                 continue
             }
+            let client: String? = switch source.directory.lastPathComponent {
+            case "local-agent-mode-sessions" where source.provider == .claude: "cowork"
+            case "claude-code-sessions" where source.provider == .claude: "claude-desktop"
+            default: nil
+            }
             guard let enumerator = fm.enumerator(
                 at: source.directory, includingPropertiesForKeys: keys,
-                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                options: client == nil ? [.skipsHiddenFiles, .skipsPackageDescendants] : [.skipsPackageDescendants],
                 errorHandler: { _, _ in readError = true; return true }
             ) else { partial = true; continue }
-            let folder = source.folder
+            let folder = client == nil ? source.folder : source.directory.path
             var visited = 0
             var found = 0
             for case let url as URL in enumerator {
@@ -658,7 +696,10 @@ public actor LocalSpendScanner {
                     partial = true
                     continue
                 }
-                if values.isSymbolicLink == true { enumerator.skipDescendants(); continue }
+                if values.isSymbolicLink == true || (url.lastPathComponent.hasPrefix(".") && !url.lastPathComponent.hasPrefix(".claude")) {
+                    enumerator.skipDescendants()
+                    continue
+                }
                 let wanted = switch source.provider {
                 case .claude: url.pathExtension == "jsonl"
                 case .codex: url.pathExtension == "jsonl" || url.lastPathComponent.hasSuffix(".jsonl.zst")
@@ -671,7 +712,8 @@ public actor LocalSpendScanner {
                       var size = values.fileSize, var modified = values.contentModificationDate else { continue }
                 // A conversation still open keeps its newest rows in the write-ahead log.
                 if source.provider == .antigravity, let stat = Self.openCodeStat(url) { (size, modified) = stat }
-                let file = LogFile(url: url, provider: source.provider, folder: folder, size: size, modified: modified)
+                let file = LogFile(url: url, provider: source.provider, folder: folder, size: size, modified: modified,
+                                   recovery: recovery.contains(source), desktopClient: client)
                 guard paths.insert(file.key).inserted else { continue }
                 // Files already read cost nothing and don't use up the pass.
                 if let saved = known[file.key], Self.alreadyRead(file, saved) {
@@ -804,7 +846,19 @@ public actor LocalSpendScanner {
                 buffer.removeAll(keepingCapacity: false)
                 oversized = true
             }
-            if chunk.isEmpty { break }
+            if chunk.isEmpty {
+                // Extracted JSONL need not end in a newline. Live transcripts
+                // may still be writing their final object; keep its offset.
+                if file.recovery, !oversized, !buffer.isEmpty, bytes == file.size {
+                    let tail = parser.parse(buffer, lineNumber: lineNumber + 1)
+                    if !tail.isEmpty {
+                        events += tail
+                        bufferStart = bytes
+                        lineNumber += 1
+                    }
+                }
+                break
+            }
         }
         return Parsed(events: events, endOffset: bufferStart, bytes: bufferStart - offset, lines: lineNumber, interrupted: interrupted,
                       malformed: malformed || parser.incomplete, parserState: parser.state)
@@ -870,12 +924,12 @@ public actor LocalSpendScanner {
     static func deduplicate(_ events: [SpendEvent]) -> [SpendEvent] {
         var output: [SpendEvent] = []
         var exact: [String: Int] = [:]
-        var messages: [String: [Int]] = [:]
-        for event in events {
+        var messages: [String: Int] = [:]
+        func add(_ event: SpendEvent, replay: Bool) {
             let message = "\(event.provider.rawValue):\(event.identity)"
             let key = "\(message):\(event.requestID ?? "")"
-            let collision = exact[key] ?? messages[message]?.first {
-                event.sidechain || output[$0].sidechain
+            let collision = exact[key] ?? messages[message].flatMap {
+                replay || event.sidechain || output[$0].sidechain ? $0 : nil
             }
             if let index = collision {
                 let old = output[index]
@@ -883,26 +937,50 @@ public actor LocalSpendScanner {
                 if old.sidechain != event.sidechain { replace = old.sidechain }
                 else if old.tokens.totalTokens != event.tokens.totalTokens {
                     replace = event.tokens.totalTokens > old.tokens.totalTokens
+                } else if event.provider == .claude && old.hasSpeed != event.hasSpeed {
+                    replace = event.hasSpeed
                 } else { replace = (event.hasSpeed && !old.hasSpeed) || (event.recordedUSD != nil && old.recordedUSD == nil) }
-                if replace {
-                    var kept = event
-                    if kept.recordedUSD == nil, old.sidechain == event.sidechain,
-                       old.tokens.totalTokens == event.tokens.totalTokens {
-                        kept.recordedUSD = old.recordedUSD
-                    }
-                    output[index] = kept
+                var kept = replace ? event : old
+                if event.provider == .claude, kept.sessionID == nil { kept.sessionID = old.sessionID ?? event.sessionID }
+                if replay && !event.sidechain && !old.sidechain {
+                    kept.requestID = old.requestID
+                }
+                if kept.recordedUSD == nil, old.sidechain == event.sidechain,
+                   old.tokens.totalTokens == event.tokens.totalTokens {
+                    kept.recordedUSD = old.recordedUSD ?? event.recordedUSD
                 }
                 if old.device != event.device {
-                    output[index].device = UsageSync.shared
-                    output[index].source = "\(event.provider.rawValue):shared:"
+                    kept.device = UsageSync.shared
+                    kept.source = "\(event.provider.rawValue):shared:"
                 }
+                output[index] = kept
                 exact[key] = index
             } else {
                 exact[key] = output.count
-                messages[message, default: []].append(output.count)
+                // Keep one stable fallback for an unlabelled Claude copy,
+                // without aliasing the distinct request IDs to each other.
+                if let previous = messages[message] {
+                    if event.provider == .claude, let request = event.requestID,
+                       request < (output[previous].requestID ?? "") {
+                        messages[message] = output.count
+                    }
+                } else {
+                    messages[message] = output.count
+                }
                 output.append(event)
             }
         }
+        // Establish every real Claude request before a transcript copy or
+        // sidechain can alias its key. Only retain indices into the input.
+        var replays: [Int] = []
+        for (index, event) in events.enumerated() {
+            if event.provider == .claude && (event.sidechain || (event.requestID ?? "").isEmpty) {
+                replays.append(index)
+            } else {
+                add(event, replay: false)
+            }
+        }
+        for index in replays { add(events[index], replay: true) }
         return output
     }
 

@@ -97,6 +97,10 @@ files. Your sync service must transfer changes in both directions.
    or none is detected, browse to the sync folder. Enter an optional Mac label
    and click **Save**. Choose the same subfolder on every Mac and keep it
    available offline.
+4. The default is 90 days. For all saved usage, turn on **Include history
+   older than 90 days** on each Mac. This also retains older request metadata
+   locally for duplicate matching. Choosing a different folder resets this option.
+   Turning it off stops exchanging older days and leaves existing files in place.
 
 Use **Show in Finder** beside the path to check the folder. **Last local scan**
 shows when this Mac scanned usage. Each other Mac's time shows when OpenQuota
@@ -114,14 +118,23 @@ fingerprints of requests, sessions and sources. They exclude account profiles,
 local paths, sign-in data, prompts and responses. Fingerprints support matching
 and are not encryption. Anyone with access to the folder can read its contents.
 
-The combined view reconciles the last 90 calendar days in the viewing Mac's
+The combined view reconciles requests in the selected range in the viewing Mac's
 time zone using that Mac's prices. Matching requests within a UTC day count
 once. When more than one Mac has a copy, **Multiple Macs** keeps the request
 in its own group because the original is ambiguous. Choose one Mac to see
 everything it reported, including shared copies. Individual Mac totals
 can overlap. Use **All Macs** for the combined figure.
-This depends on stable request IDs and timestamps. Older saved totals without
-request detail stay local. Unavailable files can make totals incomplete.
+This depends on stable request IDs and timestamps. Unavailable files can
+make totals incomplete.
+
+With older history enabled, days whose requests have already expired travel
+as daily totals with the sender's original calendar date and saved prices.
+If those totals overlap another Mac's data, OpenQuota takes the larger of the
+deduplicated requests or any one Mac's saved total per provider and date.
+It flags the overlap because this can undercount. Profile statistics and
+Claude cache estimates always stay local. Older versions ignore extended
+history. A Mac reporting a restored backup is the reporting Mac, which
+may differ from the computer that ran the requests.
 
 Turning off sync stops reading and writing the folder. Saved local history,
 including imported requests, remains. Clearing local history also clears

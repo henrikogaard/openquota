@@ -68,7 +68,7 @@ rates. Older mixed totals without enough detail omit the percentage.
 
 **Activity** summarizes all available request history, with an interactive
 365-day calendar. A streak through yesterday stays current through today.
-Synced history contributes up to 90 days. Older days come from this Mac.
+Folder sync defaults to the last 90 days. [Include older history](usage-import.md#combine-usage-across-macs) on each Mac to extend that range.
 
 In **This month → Cost & alerts**, enter the combined monthly cost of your
 plans in USD. The difference compares the selected month-to-date API value
@@ -92,6 +92,43 @@ lack support. The profile cannot identify a device, model or cost. Its
 totals stay separate from request history, including when you use multiple
 connections. Disconnecting removes that connection’s saved profile.
 
+## Recover Claude history
+
+Open **Settings → Usage → Claude history** or follow the link in **Activity**.
+In narrow windows, the Usage button is in **History**. Open **Recovery**.
+
+- Enable Desktop and Cowork to read local JSONL under
+  `~/Library/Application Support/Claude/{claude-code-sessions,local-agent-mode-sessions}`
+  and the stats caches in configured Claude Code homes.
+- Use **Add sources** for an extracted Mac home, a Claude configuration
+  directory such as `.claude`, its `projects` folder, a Desktop session
+  directory, or a `stats-cache.json` file. Extract archives first.
+  Choose a folder containing the actual logs. An empty backup cannot
+  recreate deleted requests. Only select copies you trust.
+- **Save** scans the selected sources and remembers them for future scans.
+  Removing a source stops reads and keeps saved totals. **Delete History**
+  clears local history and cached statistics. Disable recovery first to
+  avoid reading the same sources again.
+
+**Daily coverage** spans the earliest observed date through today. It uses
+all Macs in the current sync scope. **Complete** means a past day has
+requests and no known gap. **Partial** includes today's activity, older
+records without request identities, scan problems, and days with cache
+evidence only or a higher cached count. **Missing** means no evidence
+for that date. A quiet day can also be missing. No state verifies the full
+account history against an online ledger.
+
+Matching message copies count once, even if one copy lacks a
+request ID. Local replays that cross midnight use the earliest copy’s date. Separate known request IDs stay distinct. A saved day that lost
+its matching IDs before recovery keeps its original total when a backup
+overlaps it. This can miss additional requests on that day.
+
+Cache activity, daily model counts and lifetime totals are separate evidence.
+Daily estimates use the largest overlapping cache count. Lifetime figures
+are listed separately per distinct snapshot and can include cache reads and
+writes. They never add tokens, costs, sessions or streaks to the dashboard.
+Only aggregate fields are saved. The cache reader limits each file to 4 MiB.
+
 ## Saved history
 
 Claude Code deletes its session logs after 30 days by default, so OpenQuota
@@ -106,9 +143,11 @@ keeps what it reads in a small SQLite database,
   counted remembered; a Vibe session file and an Antigravity conversation
   database are reread in full.
 - **Requests:** per-request token counts, model, timestamp, request identity
-  and source for the last 92 days, used to drop duplicates across files (a
+  and source for the last 92 days by default, used to drop duplicates across files (a
   resumed Claude session copies earlier messages into a new file). Older
-  requests are removed once every log has been read. A pass that was
+  requests are removed once every log has been read. Recovery retains Claude
+  request metadata while enabled. All-history sync retains request metadata
+  for every provider while enabled. A pass that was
   cancelled mid-read, or whose folder walk was cut short, removes nothing.
 - **Days:** daily totals per source and model: input, cache-write, cache-read
   and output tokens, estimated and log-reported cost, priced and unpriced
@@ -124,7 +163,7 @@ CLI folder's email.
   compressed stream can't be picked up half-way, and these archives don't
   change. It counts as the same log as the plain file it was made from, so
   a rollout read before and after compression counts once while its requests
-  are still kept (92 days). A day whose requests were already removed keeps
+  are still kept (92 days by default). A day whose requests were already removed keeps
   the totals it had: older days OpenQuota only partly saw before this stay
   as they were, until you delete history and let it rebuild.
 - Each pass reads new or changed files, newest first, taking turns between
@@ -133,7 +172,8 @@ CLI folder's email.
   left. Each source folder has its own file and directory-entry budget.
 - A source whose requests for a day were already removed keeps its totals for
   that day: its requests that show up later come from copied or resumed
-  sessions. A different source (a newly connected folder) still counts.
+  sessions. A newly connected folder still counts, except for the recovery
+  overlap rule described above.
 - A file with lines that couldn't be used keeps the total marked partial
   until the file changes. A Codex `response_item` or `compacted` line over the line limit (a
   tool output or context summary) is the exception: it never carries token counts, so it

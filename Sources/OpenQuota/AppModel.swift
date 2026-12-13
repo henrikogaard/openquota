@@ -37,6 +37,12 @@ final class AppModel {
     private(set) var spendScanning = false
     private(set) var usageImportFolder = UserDefaults.standard.url(forKey: "usageImportFolder")
     private(set) var usageSyncFolder = UserDefaults.standard.url(forKey: "usageSyncFolder")
+    private(set) var syncHistory = UserDefaults.standard.bool(forKey: "usageSyncHistory")
+    private(set) var overlappingDays = 0
+    private(set) var claudeDesktopHistory = UserDefaults.standard.bool(forKey: "claudeDesktopHistory")
+    private(set) var claudeBackupURLs = (UserDefaults.standard.stringArray(forKey: "claudeBackupPaths") ?? [])
+        .map { URL(fileURLWithPath: $0) }
+    private(set) var claudeCoverage = ClaudeCoverage()
     private(set) var usageDeviceName = UserDefaults.standard.string(forKey: "usageDeviceName") ?? ""
     private(set) var usageDevices: [UUID: String] = [:]
     private(set) var syncProblems = 0
@@ -103,6 +109,7 @@ final class AppModel {
             let sample = Self.demoSpend()
             spend = sample.summary
             spendHistory = SpendHistory(days: spend.days, hours: sample.hours)
+            claudeCoverage = ClaudeCoverage(history: spendHistory)
             return
         }
         // 0.2.0 kept history in a JSON file; the database replaces it and
@@ -111,8 +118,11 @@ final class AppModel {
         let scanner = spendScanner
         spendTask.task = Task { [weak self] in
             let days = await scanner.savedDays()
-            guard let self, self.spendHistory.isEmpty else { return }
+            let caches = (try? await scanner.savedClaudeCaches()) ?? []
+            let partialDays = (try? await scanner.savedClaudePartialDays()) ?? []
+            guard !Task.isCancelled, let self, self.spendHistory.isEmpty else { return }
             self.spendHistory = SpendHistory(days: days)
+            self.claudeCoverage = ClaudeCoverage(history: self.spendHistory, caches: caches, partialDays: partialDays)
         }
         let cached = cache.load().mapValues { snapshot in
             var stale = snapshot
@@ -390,7 +400,12 @@ final class AppModel {
     }
 
     private func clearUsageDevices() {
-        if !usageDevices.isEmpty { spendHistory = SpendHistory(days: spend.days) }
+        if !usageDevices.isEmpty {
+            spendHistory = SpendHistory(days: spend.days)
+            claudeCoverage = ClaudeCoverage(history: spendHistory, caches: spend.claudeCaches,
+                                            problems: spend.claudeProblems, partialDays: spend.partialClaudeDays)
+        }
+        overlappingDays = 0
         usageDevices = [:]
         byDevice = [:]
         usageDevice = nil
@@ -401,13 +416,24 @@ final class AppModel {
         localOnlyDays = 0
     }
 
-    func configureUsage(imports: URL?, sync: URL?, name: String) {
+    func configureClaudeHistory(includeDesktop: Bool, backups: [URL]) {
+        guard !isDemo, spendEnabled else { return }
+        claudeDesktopHistory = includeDesktop
+        claudeBackupURLs = backups
+        UserDefaults.standard.set(includeDesktop, forKey: "claudeDesktopHistory")
+        UserDefaults.standard.set(backups.map(\.path), forKey: "claudeBackupPaths")
+        refreshUsage()
+    }
+
+    func configureUsage(imports: URL?, sync: URL?, name: String, includeHistory: Bool) {
         guard !isDemo else { return }
         let defaults = UserDefaults.standard
         let id = defaults.string(forKey: "usageDeviceID").flatMap(UUID.init(uuidString:)) ?? UUID()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         usageDeviceName = trimmed.isEmpty ? "Mac \(id.uuidString.prefix(5))" : String(trimmed.prefix(64))
         usageSyncFolder = sync
+        syncHistory = sync != nil && includeHistory
+        defaults.set(syncHistory, forKey: "usageSyncHistory")
         usageImportFolder = imports
         defaults.set(id.uuidString, forKey: "usageDeviceID")
         defaults.set(usageDeviceName, forKey: "usageDeviceName")
@@ -437,17 +463,20 @@ final class AppModel {
         spendScanning = true
         let generation = spendGeneration
         let sources = SpendLogSource.localSources(connections: subscriptionConnections)
+        let recovery = ClaudeHistoryOptions(includeDesktop: claudeDesktopHistory, backups: claudeBackupURLs)
         let scanner = spendScanner
         spendTask.task = Task { [weak self] in
             let imports = self?.usageImportFolder
             let sync = self?.usageSyncFolder.flatMap { folder -> UsageSync? in
                 guard let id = UserDefaults.standard.string(forKey: "usageDeviceID").flatMap(UUID.init(uuidString:))
                 else { return nil }
-                return UsageSync(folder: folder, id: id, name: self?.usageDeviceName ?? "")
+                return UsageSync(folder: folder, id: id, name: self?.usageDeviceName ?? "",
+                                 includeHistory: self?.syncHistory == true)
             }
             await scanner.preparePricing(.current())
             guard !Task.isCancelled else { return }
-            let summary = await scanner.scan(sources: sources, importFolder: imports)
+            let summary = await scanner.scan(sources: sources, importFolder: imports, claude: recovery,
+                                             retainHistory: sync?.includeHistory == true)
             guard !Task.isCancelled else { return }
             let ready = summary.pendingFiles == 0 && !summary.pricingUnavailable
             let report = try? await scanner.timeline(sync: ready ? sync : nil)
@@ -463,6 +492,10 @@ final class AppModel {
             if let id = self.usageDevice, self.usageDevices[id] == nil { self.usageDevice = nil }
             self.syncProblems = report?.unavailableFiles ?? (sync == nil ? 0 : 1)
             self.localOnlyDays = report?.localOnlyDays ?? 0
+            self.overlappingDays = report?.overlappingDays ?? 0
+            self.claudeCoverage = ClaudeCoverage(history: self.spendHistory, caches: summary.claudeCaches,
+                problems: summary.claudeProblems, partialDays: summary.partialClaudeDays.union(report?.partialClaudeDays ?? []),
+                incomplete: summary.pendingFiles > 0 || self.syncProblems > 0 || summary.pricingUnavailable || report == nil)
             self.spendScanning = false
             UsageSpendingAlerts.evaluate(history: self.spendHistory, partial: self.usageIncomplete || report == nil)
             // Catching up on older logs: keep going in short passes.
@@ -480,6 +513,7 @@ final class AppModel {
         guard !isDemo else { return }
         clearUsageDevices()
         spendHistory = SpendHistory()
+        claudeCoverage = ClaudeCoverage()
         spendGeneration &+= 1
         spendTask.task?.cancel()
         spend = SpendSummary()
@@ -514,6 +548,10 @@ final class AppModel {
         }
         switch source.provider {
         case .claude:
+            if source.app == "cowork" { return ("Claude Cowork", nil) }
+            if source.app == "claude-desktop", source.folder.hasSuffix("/claude-code-sessions") {
+                return ("Claude Desktop", nil)
+            }
             let app: String = switch source.app {
             case "claude-desktop": "Claude Desktop"
             case "cli", "": "Claude CLI"

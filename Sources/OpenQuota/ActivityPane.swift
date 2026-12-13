@@ -4,6 +4,11 @@ import OpenQuotaCore
 
 struct ActivityPane: View {
     let model: AppModel
+    @State private var showingClaude = false
+
+    private var historyButton: some View {
+        Button(L("Claude history…", "Claude-historikk…")) { showingClaude = true }.buttonStyle(.link)
+    }
 
     var body: some View {
         let report = UsageActivity(history: model.spendHistory, now: model.spend.scannedAt ?? Date())
@@ -31,9 +36,10 @@ struct ActivityPane: View {
                          ? L("Activity appears as OpenQuota reads your logs.", "Aktivitet vises når OpenQuota leser loggene dine.")
                          : L("Enable local usage logs in General to save activity.",
                              "Slå på lesing av lokale brukslogger under Generelt for å lagre aktivitet."))
-                }
+                } actions: { historyButton }
             }
         }.environment(\.locale, Localized.appLocale)
+        .sheet(isPresented: $showingClaude) { ClaudeHistoryView(model: model) }
     }
 
     private func summary(_ report: UsageActivity, since first: Date) -> some View {
@@ -42,6 +48,7 @@ struct ActivityPane: View {
                 Text(L("Saved history", "Lagret historikk")).font(.headline)
                 Text(L("Since ", "Siden ") + activityDate(first)).foregroundStyle(.secondary)
                 Spacer()
+                historyButton
                 Text(apiValue(report.total)).monospacedDigit()
             }
             HStack(spacing: 8) {
@@ -121,7 +128,7 @@ struct ActivityPane: View {
                 let fallback = local ? L("Local history", "Lokal historikk") : L("Unknown Mac", "Ukjent Mac")
                 row(id.map { model.usageDeviceLabel($0) } ?? fallback, tokens)
             }
-            if model.usageSyncFolder != nil && !model.usageDevices.isEmpty {
+            if !model.syncHistory && model.usageSyncFolder != nil && !model.usageDevices.isEmpty {
                 Text(L("Sync covers up to 90 days. Older history is local.",
                        "Synkronisering dekker opptil 90 dager. Eldre historikk er lokal."))
                     .font(.caption).foregroundStyle(.secondary)
