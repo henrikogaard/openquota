@@ -38,6 +38,20 @@ final class SpendHistoryTests: XCTestCase {
         ], calendar: calendar)
     }
 
+    func testBreakdownCombinesSourcesPerProviderAndFillsQuietDays() {
+        let report = history.breakdown(.days7, now: now, calendar: calendar)
+        XCTAssertEqual(report.total.tokens, 1350)
+        XCTAssertEqual(report.providers[.claude]?.tokens, 450)
+        XCTAssertEqual(report.times[day(0)]?.tokens, 1250)
+        XCTAssertEqual(report.times.count, 7)
+        XCTAssertEqual(report.series.count, 14)
+        XCTAssertEqual(report.series.filter { $0.provider == .claude && $0.start == day(0) }.first?.total.dollars, 5)
+        let filtered = history.filtered(provider: .claude, source: cli).breakdown(.days7, now: now, calendar: calendar)
+        XCTAssertEqual(filtered.total.tokens, 400)
+        XCTAssertEqual(filtered.providers.count, 1)
+        XCTAssertEqual(filtered.models.map(\.model), ["opus", "sonnet"])
+    }
+
     func test_rangesTotalsAndSources() {
         let history = history
         XCTAssertEqual(history.total(.days30, now: now, calendar: calendar).dollars, 8)

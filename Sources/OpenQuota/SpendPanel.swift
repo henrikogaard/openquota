@@ -215,7 +215,7 @@ struct SpendPanel: View {
     }
 
     private var warning: String? {
-        model.spend.warning(for: total).map(SpendCopy.message(for:))
+        model.spend.warning(for: total).map { SpendCopy.diagnostic($0, summary: model.spend, total: total) }
     }
 
     private func money(_ value: Double) -> String {
@@ -352,7 +352,16 @@ enum SpendCopy {
     static var estimated: String { text("Estimated", "Estimert") }
     static var checked: String { text("Scanned", "Skannet") }
     static var noPricing: String { text("Pricing data unavailable. Reinstall or update OpenQuota.", "Prisdata mangler. Installer OpenQuota på nytt eller oppdater appen.") }
-    static var partial: String { text("Partial total: some logs could not be read, or a scan limit was reached. Unpriced usage is excluded.", "Delvis sum: noen logger kunne ikke leses, eller en skannegrense ble nådd. Bruk uten pris er utelatt.") }
+    static var partial: String { text("Some logs could not be read in full.", "Noen logger kunne ikke leses i sin helhet.") }
+
+    @MainActor static func diagnostic(_ warning: SpendReadingWarning, summary: SpendSummary, total: SpendTotal) -> String {
+        guard warning == .partial else { return message(for: warning) }
+        let names = summary.fileProblems.keys.map { HistoryPane.name($0) }.sorted()
+        var parts = [names.isEmpty ? partial : text("Incomplete logs", "Ufullstendige logger") + " · " + names.joined(separator: ", ")]
+        if total.unpricedEvents > 0 { parts.append("\(total.unpricedEvents) " + unpriced) }
+        return parts.joined(separator: "\n")
+    }
+
     static func catchingUp(_ files: Int) -> String {
         text("Reading older logs, \(files) files left. Totals grow as it goes; each log is read once.",
              "Leser eldre logger, \(files) filer igjen. Tallene øker underveis; hver logg leses bare én gang.")

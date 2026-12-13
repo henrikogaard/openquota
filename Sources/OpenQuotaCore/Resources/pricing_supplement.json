@@ -1,6 +1,6 @@
 {
   "$comment": "OpenUsage pricing supplement. Prices Cursor-native models that no public catalog carries, supplies fast-variant multipliers the catalogs omit, and maps provider log/CSV model slugs to canonical pricing keys (LiteLLM keys, models.dev ids, or entries in this file). Cursor Router rows name the routed model in prose instead of a slug ('Opus 5 (Auto Balanced)'), so those labels get alias rules too. Rates are USD per million tokens. Sources: https://cursor.com/docs/models-and-pricing.md for Cursor-native entries; https://platform.claude.com/docs/en/about-claude/pricing for Claude Fable 5.1; https://developers.openai.com/api/docs/models/daybreak-blue-latest and https://developers.openai.com/api/docs/pricing for Daybreak aliases and rates; https://docs.z.ai/guides/overview/pricing for GLM 5.3. OpenQuota additions checked 2026-11-13: Fable 5.2 and Haiku 5.5 from https://platform.claude.com/docs/en/models/fable-5-2/overview and https://platform.claude.com/docs/en/models/haiku-5-5/overview; Gemini 4 Hydrogen from https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen. OpenQuota bundles this file and does not fetch the upstream feed at runtime.",
-  "updated_at": "2026-11-13T00:00:00Z",
+  "updated_at": "2026-12-12T00:00:00Z",
   "pricing": {
     "auto": {
       "input_per_million": 1.25,
@@ -181,10 +181,10 @@
       "output_per_million": 40.0
     },
     "claude-sonnet-5-5": {
-      "$comment": "Claude Sonnet 5.5 rates from https://www.anthropic.com/claude-sonnet-5-5: same per-token prices as Sonnet 5 ($2 input, $10 output, $2.50 5-minute cache write, $0.20 cache read). Public catalogs had not added it at launch.",
+      "$comment": "https://platform.claude.com/docs/en/about-claude/pricing and LiteLLM list cache hits at $0.10/M.",
       "input_per_million": 2.0,
       "cache_write_per_million": 2.5,
-      "cache_read_per_million": 0.2,
+      "cache_read_per_million": 0.1,
       "output_per_million": 10.0
     },
     "claude-4-sonnet-1m": {
@@ -195,11 +195,47 @@
       "output_per_million": 22.5
     },
     "gpt-5.6-sol": {
-      "$comment": "OpenAI GPT-5.6 Sol promotional rates from https://developers.openai.com/api/docs/pricing, available at least through November 21, 2026.",
-      "input_per_million": 4.0,
-      "cache_write_per_million": 5.0,
+      "$comment": "Post-promotion rates from https://developers.openai.com/api/docs/pricing.md, also listed by LiteLLM.",
+      "input_per_million": 5,
+      "cache_write_per_million": 6.25,
+      "cache_read_per_million": 0.5,
+      "output_per_million": 30
+    },
+    "gpt-6.3-astra": {
+      "$comment": "https://developers.openai.com/api/docs/models/gpt-6.3-astra and LiteLLM. Cache writes use the 30-minute rate.",
+      "input_per_million": 8,
+      "output_per_million": 40,
+      "cache_write_per_million": 10,
       "cache_read_per_million": 0.4,
-      "output_per_million": 20.0
+      "long_context_threshold_tokens": 272000,
+      "input_above_threshold_per_million": 16,
+      "output_above_threshold_per_million": 60,
+      "cache_write_above_threshold_per_million": 20,
+      "cache_read_above_threshold_per_million": 0.8
+    },
+    "gpt-6.2-astra": {
+      "$comment": "https://developers.openai.com/api/docs/models/gpt-6.2-astra and LiteLLM. Cache writes use the 30-minute rate.",
+      "input_per_million": 8,
+      "output_per_million": 40,
+      "cache_write_per_million": 10,
+      "cache_read_per_million": 0.4,
+      "long_context_threshold_tokens": 272000,
+      "input_above_threshold_per_million": 16,
+      "output_above_threshold_per_million": 60,
+      "cache_write_above_threshold_per_million": 20,
+      "cache_read_above_threshold_per_million": 0.8
+    },
+    "gpt-6.2-sol": {
+      "$comment": "https://developers.openai.com/api/docs/models/gpt-6.2-sol and LiteLLM. Cache writes use the 30-minute rate.",
+      "input_per_million": 2,
+      "output_per_million": 10,
+      "cache_write_per_million": 2.5,
+      "cache_read_per_million": 0.1,
+      "long_context_threshold_tokens": 272000,
+      "input_above_threshold_per_million": 4,
+      "output_above_threshold_per_million": 15,
+      "cache_write_above_threshold_per_million": 5,
+      "cache_read_above_threshold_per_million": 0.2
     },
     "gpt-6-astra": {
       "$comment": "OpenAI GPT-6 Astra official rates (developers.openai.com/api/docs/models/gpt-6-astra). Cache write is 1.25x input; cache read is 0.1x. Fast mode is 2x. Public catalogs have not added it yet.",
@@ -279,6 +315,12 @@
       "cache_write_above_threshold_per_million": 0.625,
       "cache_read_above_threshold_per_million": 0.05
     },
+    "gemini-4-neon": {
+      "$comment": "https://aistudio.google.com/docs/pricing#gemini-4-neon and LiteLLM gemini/gemini-4-neon. Standard pricing with implicit caching.",
+      "input_per_million": 3,
+      "output_per_million": 15,
+      "cache_read_per_million": 0.15
+    },
     "gemini-4-hydrogen": {
       "input_per_million": 1.5,
       "output_per_million": 7.5,
@@ -298,6 +340,9 @@
     "gpt-5.4": 2.0,
     "gpt-5.5": 2.5,
     "gpt-5.6-sol": 2.0,
+    "gpt-6.3-astra": 2.0,
+    "gpt-6.2-astra": 2.0,
+    "gpt-6.2-sol": 2.0,
     "gpt-6-astra": 2.0,
     "gpt-6.1-sol": 2.0,
     "gpt-6-sol": 2.0,
@@ -362,6 +407,8 @@
     { "pattern": "^claude-fable-5(?:-thinking)?(?:-(?:low|medium|high|xhigh|max))?$", "canonical": "claude-fable-5" },
     { "pattern": "^claude-sonnet-5[.-]5(?:\\[1m\\])?(?:-thinking)?(?:-(?:low|medium|high|xhigh|max))?$", "canonical": "claude-sonnet-5-5" },
     { "pattern": "^claude-sonnet-5(?:-thinking)?(?:-(?:low|medium|high|xhigh|max))?$", "canonical": "claude-sonnet-5" },
+    { "pattern": "(?i)^(?:(?:google|gemini|vertex_ai)/)?(?:antigravity-)?gemini-4-neon(?:-preview)?(?:-(?:low|medium|high|xhigh|extra-high))?$", "canonical": "gemini-4-neon" },
+    { "pattern": "(?i)^Gemini 4 Neon(?: \\((?:Low|Medium|High|xHigh|Extra High|Auto[^)]*)\\))?$", "canonical": "gemini-4-neon" },
     { "pattern": "^gemini-2\\.5-flash(?:-(?:none|low|medium|high|xhigh))?$", "canonical": "gemini-2.5-flash" },
     { "pattern": "^gemini-3-flash(?:-(?:a|b|c))?(?:-preview)?(?:-(?:none|low|medium|high|xhigh))?(?:-preview)?$", "canonical": "gemini-3-flash-preview" },
     { "pattern": "^gemini-3\\.5-flash(?:-exp-[a-z])?(?:-preview)?(?:-(?:none|low|medium|high|xhigh))?(?:-preview)?$", "canonical": "gemini-3.5-flash" },
@@ -404,6 +451,12 @@
     { "pattern": "^gpt-5\\.5(?:-(?:low|medium|high|xhigh|extra-high))?$", "canonical": "gpt-5.5" },
     { "pattern": "^gpt-5\\.6-sol(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$", "canonical": "gpt-5.6-sol-fast" },
     { "pattern": "^gpt-5\\.6-sol(?:-(?:none|low|medium|high|xhigh|max|ultra))?$", "canonical": "gpt-5.6-sol" },
+    { "pattern": "(?i)^(?:(?:openai|chatgpt)/)?gpt-6[.-]3[- ]astra(?:-(?:low|medium|high|xhigh|extra-high|max|ultra|\\d{4}-?\\d{2}-?\\d{2}))?[- ]fast$", "canonical": "gpt-6.3-astra-fast" },
+    { "pattern": "(?i)^(?:(?:openai|chatgpt)/)?gpt-6[.-]3[- ]astra(?:-(?:low|medium|high|xhigh|extra-high|max|ultra|\\d{4}-?\\d{2}-?\\d{2})| \\(Auto[^)]*\\))?$", "canonical": "gpt-6.3-astra" },
+    { "pattern": "(?i)^(?:(?:openai|chatgpt)/)?gpt-6[.-]2[- ]astra(?:-(?:low|medium|high|xhigh|extra-high|max|ultra|\\d{4}-?\\d{2}-?\\d{2}))?[- ]fast$", "canonical": "gpt-6.2-astra-fast" },
+    { "pattern": "(?i)^(?:(?:openai|chatgpt)/)?gpt-6[.-]2[- ]astra(?:-(?:low|medium|high|xhigh|extra-high|max|ultra|\\d{4}-?\\d{2}-?\\d{2})| \\(Auto[^)]*\\))?$", "canonical": "gpt-6.2-astra" },
+    { "pattern": "(?i)^(?:(?:openai|chatgpt)/)?gpt-6[.-]2[- ]sol(?:-(?:low|medium|high|xhigh|extra-high|max|ultra|\\d{4}-?\\d{2}-?\\d{2}))?[- ]fast$", "canonical": "gpt-6.2-sol-fast" },
+    { "pattern": "(?i)^(?:(?:openai|chatgpt)/)?gpt-6[.-]2[- ]sol(?:-(?:low|medium|high|xhigh|extra-high|max|ultra|\\d{4}-?\\d{2}-?\\d{2})| \\(Auto[^)]*\\))?$", "canonical": "gpt-6.2-sol" },
     { "pattern": "^gpt-6-astra(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$", "canonical": "gpt-6-astra-fast" },
     { "pattern": "^gpt-6-astra(?:-(?:none|low|medium|high|xhigh|max|ultra))?$", "canonical": "gpt-6-astra" },
     { "pattern": "^gpt-6\\.1-sol(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$", "canonical": "gpt-6.1-sol-fast" },
@@ -464,6 +517,9 @@
   ],
   "fallback_models": {
     "codex": [
+      "gpt-6.3-astra",
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
       "gpt-6-astra",
       "gpt-6.1-sol",
       "gpt-6-sol",

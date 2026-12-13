@@ -122,6 +122,13 @@ public actor LocalSpendScanner {
         return (try? Self.loadDays(database, calendar: calendar)) ?? []
     }
 
+    public func preparePricing(_ preferences: UsagePrices) async {
+        let updated = await preferences.resolvePricing()
+        guard !Task.isCancelled else { return }
+        if pricing?.revision != updated.revision { partitions.removeAll() }
+        pricing = updated
+    }
+
     /// One bounded pass: finds log files, reads new or changed ones (newest
     /// first, taking turns between providers) until the budget runs out, and
     /// updates the daily totals for the days they touch. Call again while
@@ -211,6 +218,9 @@ public actor LocalSpendScanner {
                 processed += 1
                 continue
             }
+            // A conversation database is retried from the start. Never replace
+            // a saved complete read with the prefix left by another file's budget.
+            if !file.isImport, file.provider == .antigravity, parsed.interrupted { break }
             remainingBytes -= parsed.bytes
             if let signature = parsed.signature {
                 file.size = signature.size
@@ -239,6 +249,8 @@ public actor LocalSpendScanner {
                 if !parsed.interrupted { result.filesRead += 1 }
             } catch {
                 result.isPartial = true
+                incomplete = true
+                result.fileProblems[file.provider, default: 0] += 1
             }
             // A file stopped mid-way continues next pass.
             if parsed.interrupted { break }
@@ -248,7 +260,12 @@ public actor LocalSpendScanner {
         do {
             try database.transaction {
                 try database.prepare("SELECT day FROM dirty").forEach { affectedDays.insert($0.string(0)) }
-                affectedDays.formUnion(try Self.newlyPriceableDays(database, pricing: pricing))
+                let revision = try database.prepare("SELECT value FROM price_revision LIMIT 1").first { $0.string(0) }
+                if revision != pricing.revision {
+                    try database.prepare("SELECT DISTINCT day FROM events").forEach { affectedDays.insert($0.string(0)) }
+                    try database.execute("DELETE FROM price_revision")
+                    try database.prepare("INSERT INTO price_revision VALUES (?1)").run([pricing.revision])
+                }
                 try Self.recompute(database, days: affectedDays, pricing: pricing, calendar: calendar)
                 for key in affectedDays {
                     if let date = SpendHistory.date(key, calendar: calendar) {
@@ -430,33 +447,6 @@ public actor LocalSpendScanner {
         }
         let mark = try database.prepare("INSERT OR IGNORE INTO dirty VALUES (?1)")
         for day in days { try mark.run([day]) }
-        return days
-    }
-
-    private static func newlyPriceableDays(_ database: SQLiteDatabase, pricing: ModelPricing) throws -> Set<String> {
-        let query = try database.prepare("""
-            SELECT DISTINCT day, provider, model FROM days
-            WHERE unpriced > 0 AND EXISTS(SELECT 1 FROM events WHERE events.day = days.day AND events.source = days.source)
-            """)
-        var priceable: [String: Bool] = [:]
-        var days = Set<String>()
-        try query.forEach { row in
-            let model = row.string(2), provider = row.string(1)
-            let key = provider + ":" + model
-            let resolves: Bool
-            if let cached = priceable[key] { resolves = cached }
-            else {
-                if provider == SpendProvider.codex.rawValue {
-                    resolves = CodexUsagePricing.resolveRates(pricing: pricing, model: model).rates != nil
-                } else {
-                    resolves = pricing.resolve(model: model) != nil
-                        || (provider != SpendProvider.claude.rawValue
-                            && pricing.resolve(model: model.replacingOccurrences(of: ".", with: "-")) != nil)
-                }
-                if priceable.count < 2_000 { priceable[key] = resolves }
-            }
-            if resolves { days.insert(row.string(0)) }
-        }
         return days
     }
 
@@ -914,6 +904,7 @@ public actor LocalSpendScanner {
             let day = Key(day: date, source: event.source, model: event.model, device: event.device)
             var total = SpendTotal()
             total.add(event.tokens)
+            total.savingsUSD = pricing.cacheSavings(for: event)
             if let id = event.sessionID { total.sessions.insert(fingerprint(event.provider.rawValue + ":" + id)) }
             let cost: Double?
             if let recorded = event.recordedUSD {
@@ -927,7 +918,8 @@ public actor LocalSpendScanner {
                         CodexUsagePricing.cost(
                             rates: $0, tokens: event.tokens, model: resolution.rateModel,
                             fastTier: resolution.isFastAlias ? resolution.hasBaseRates : event.fast,
-                            ultrafastTier: event.ultrafast && (!resolution.isFastAlias || resolution.hasBaseRates))
+                            ultrafastTier: event.ultrafast && (!resolution.isFastAlias || resolution.hasBaseRates),
+                            at: event.timestamp)
                     }
                 } else {
                     let resolved: ModelRates?

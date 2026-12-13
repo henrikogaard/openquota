@@ -9,8 +9,8 @@ struct HistoryPane: View {
 
     @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
-    @State private var range = SpendHistoryRange.days30
-    @State private var metric = Metric.cost
+    @State private var range = SpendHistoryRange.hours24
+    @State private var metric = Metric.tokens
     @State private var confirmingDelete = false
     @State private var showingConsent = false
     @State private var showingProfile = false
@@ -18,50 +18,61 @@ struct HistoryPane: View {
     @State private var showingOptions = false
     @State private var device: UUID?
 
-    private var history: SpendHistory { model.spendHistory.filtered(device: device) }
+    @State private var provider: SpendProvider?
+    @State private var source: String?
+    @State private var price: PriceSelection?
+    @State private var byTime = false
+    @State private var sort = SortColumn.tokens
+    @State private var descending = true
 
-    private var summaryTint: Color {
-        if metric == .tokens {
-            return colorScheme == .dark
-                ? Color(red: 0.42, green: 0.67, blue: 0.98)
-                : Color(red: 0.14, green: 0.44, blue: 0.86)
-        }
-        return colorScheme == .dark
-            ? Color(red: 0.96, green: 0.68, blue: 0.25)
-            : Color(red: 0.82, green: 0.44, blue: 0.04)
+    private enum SortColumn { case name, cost, tokens, share }
+    private struct PriceSelection: Identifiable { let id: String }
+
+    private var history: SpendHistory {
+        model.spendHistory.filtered(device: device, provider: provider, source: source)
     }
 
     var body: some View {
         Group {
-            if metric == .limits {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        controls
-                        UsageCoverageView(model: model)
-                    }.padding(20)
-                }
-            } else if model.spendHistory.isEmpty {
+            if model.spendHistory.isEmpty && metric != .limits {
                 emptyState
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         controls
-                        if metric == .footprint {
-                            FootprintView(history: history, range: range)
+                        if metric == .limits {
+                            UsageCoverageView(model: model)
                         } else {
-                            summary
-                            chart
-                            models
+                            filters
+                            if metric == .footprint {
+                                FootprintView(history: history, range: range)
+                            } else {
+                                let report = history.breakdown(range, now: model.spend.scannedAt ?? Date())
+                                if report.providers.isEmpty {
+                                    Text(L("No recorded usage for these filters.", "Ingen registrert bruk med disse filtrene."))
+                                        .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 160)
+                                } else {
+                                    overview(report)
+                                    tokenMix(report.total)
+                                    breakdown(report)
+                                }
+                            }
+                            footer
                         }
-                        footer
-                    }
-                    .padding(20)
+                    }.padding(.horizontal, 20).padding(.vertical, 12)
                 }
             }
         }
         .safeAreaInset(edge: .top) {
             VStack(alignment: .leading, spacing: 5) {
                 header
+                if model.usageSyncFolder != nil && model.spendEnabled && model.usageDevices.isEmpty && model.syncProblems == 0 {
+                    Text(L("Showing this Mac while preparing sync.", "Viser denne Macen mens synkronisering klargjøres."))
+                        .foregroundStyle(.secondary)
+                }
+                if model.spend.pricingUnavailable {
+                    Text(SpendCopy.noPricing).foregroundStyle(.orange)
+                }
                 if model.syncProblems > 0 {
                     Text(L("Sync incomplete. Check folder access and iCloud downloads.",
                            "Ufullstendig synkronisering. Sjekk mappetilgang og iCloud-nedlastinger."))
@@ -77,6 +88,19 @@ struct HistoryPane: View {
         }
         .onChange(of: model.usageDevices) {
             if let device, model.usageDevices[device] == nil { self.device = nil }
+        }
+        .onChange(of: provider) { source = nil }
+        .onChange(of: device) { source = nil }
+        .onChange(of: metric) {
+            sort = metric == .cost ? .cost : .tokens
+            descending = true
+        }
+        .onChange(of: byTime) {
+            sort = byTime ? .name : (metric == .cost ? .cost : .tokens)
+            descending = true
+        }
+        .sheet(item: $price) { item in
+            UsagePriceEditor(model: item.id, onSave: model.refreshUsage)
         }
         .sheet(isPresented: $showingOptions) { UsageOptionsView(model: model) }
         .sheet(isPresented: $showingProfile) { CodexProfileView(model: model) }
@@ -98,22 +122,23 @@ struct HistoryPane: View {
 
     private var header: some View {
         HStack {
-            if !model.usageDevices.isEmpty && metric != .limits {
-                Picker(L("Mac", "Mac"), selection: $device) {
-                    Text(L("All Macs", "Alle Macer")).tag(UUID?.none)
-                    ForEach(model.usageDevices.keys.sorted(by: { $0.uuidString < $1.uuidString }), id: \.self) { id in
-                        Text(model.usageDeviceLabel(id)).tag(Optional(id))
-                    }
-                }.labelsHidden().frame(maxWidth: 205)
+            if let date = model.spend.scannedAt, model.spendEnabled {
+                Text(SpendCopy.checked + " " + date.formatted(.dateTime.hour().minute().locale(Localized.appLocale)))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if model.spendScanning { ProgressView().controlSize(.small) }
+            if !model.spendEnabled && !model.spendHistory.isEmpty {
+                Button(SpendCopy.enableShort) { showingConsent = true }
             }
             if model.spendHistory.isEmpty && metric != .limits {
                 Button(L("Limits", "Grenser")) { metric = .limits }
             }
             Spacer()
-            if model.subscriptionConnections.contains(where: { $0.kind == .codexAppServer }) {
-                Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
-            }
+            Button(L("Codex profile…", "Codex-profil…")) { showingProfile = true }
             Button(L("Sources & sync…", "Kilder og synkronisering…")) { showingOptions = true }
+            Button { price = PriceSelection(id: "") } label: { Image(systemName: "dollarsign.circle") }
+                .help(L("Model pricing", "Modellpriser")).accessibilityLabel(L("Model pricing", "Modellpriser"))
+                .disabled(model.isDemo)
             Button { model.refreshUsage() } label: { Image(systemName: "arrow.clockwise") }
                 .disabled(model.spendScanning || !model.spendEnabled || model.isDemo)
                 .accessibilityLabel(L("Refresh usage", "Oppdater bruk"))
@@ -124,6 +149,11 @@ struct HistoryPane: View {
         ContentUnavailableView {
             Label(L("No History Yet", "Ingen historikk ennå"), systemImage: "chart.bar.xaxis")
         } description: {
+            if model.spend.isPartial {
+                Text(SpendCopy.diagnostic(.partial, summary: model.spend, total: SpendTotal()))
+            } else if model.spend.pendingFiles > 0 {
+                Text(SpendCopy.catchingUp(model.spend.pendingFiles))
+            }
             Text(model.spendEnabled
                  ? L("History builds as OpenQuota reads your local AI tool logs.",
                      "Historikken bygges når OpenQuota leser de lokale loggene til AI-verktøyene dine.")
@@ -137,30 +167,81 @@ struct HistoryPane: View {
         }
     }
 
-    private var controls: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { rangePills; Spacer(); metricPills }
-            VStack(alignment: .leading, spacing: 10) { rangePills; metricPills }
-            HStack {
-                rangeSelection.pickerStyle(.menu).labelsHidden()
-                Spacer()
-                metricPills
+    private var filters: some View {
+        let rows = model.spendHistory.rows
+        let providers = Set(rows.map(\.provider)).sorted { Self.name($0) < Self.name($1) }
+        let sources = Set(rows.lazy.filter { row in
+            (device == nil || row.device == device) && (provider == nil || row.provider == provider)
+        }.map(\.source)).sorted()
+        return HStack {
+            if !model.usageDevices.isEmpty {
+                Picker(L("Mac", "Mac"), selection: $device) {
+                    Text(L("All Macs", "Alle Macer")).tag(UUID?.none)
+                    ForEach(model.usageDevices.keys.sorted(by: { $0.uuidString < $1.uuidString }), id: \.self) { id in
+                        Text(model.usageDeviceLabel(id)).tag(Optional(id))
+                    }
+                }.labelsHidden().frame(maxWidth: 205)
             }
+            Picker(L("Provider", "Leverandør"), selection: $provider) {
+                Text(L("All providers", "Alle leverandører")).tag(SpendProvider?.none)
+                ForEach(providers, id: \.self) { item in Text(Self.name(item)).tag(Optional(item)) }
+            }.frame(maxWidth: 185)
+            Picker(L("Source", "Kilde"), selection: $source) {
+                Text(L("All sources", "Alle kilder")).tag(String?.none)
+                ForEach(sources, id: \.self) { key in
+                    let label = model.spendSourceName(key)
+                    Text([label.name, label.email].compactMap { $0 }.joined(separator: " · ")).tag(Optional(key))
+                }
+            }.frame(maxWidth: 280)
+            Spacer(minLength: 0)
+            if source != nil || provider != nil || device != nil {
+                Button {
+                    source = nil
+                    provider = nil
+                    device = nil
+                } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).accessibilityLabel(L("Reset filters", "Nullstill filtre"))
+            }
+        }.labelsHidden().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: sources) {
+            if let source, !sources.contains(source) { self.source = nil }
+        }
+        .onChange(of: providers) {
+            if let provider, !providers.contains(provider) { self.provider = nil }
         }
     }
 
-    private var rangePills: some View {
-        HStack(spacing: 5) {
-            rangePill(L("24h", "24 t"), value: .hours24)
-            rangePill(L("Today", "I dag"), value: .today)
-            rangePill(L("Yesterday", "I går"), value: .yesterday)
-            rangePill(L("7 Days", "7 dager"), value: .days7)
-            rangePill(L("30 Days", "30 dager"), value: .days30)
-            rangePill(L("90 Days", "90 dager"), value: .days90)
-            rangePill(L("1 Year", "1 år"), value: .year)
-            rangePill(L("All", "Alt"), value: .all)
+    private var controls: some View {
+        HStack {
+            if metric != .limits {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        rangePill(L("Past 24h", "Siste 24 t"), value: .hours24)
+                        rangePill(L("7 days", "7 dager"), value: .days7)
+                        rangePill(L("30 days", "30 dager"), value: .days30)
+                        rangePill(L("90 days", "90 dager"), value: .days90)
+                        Menu {
+                            rangeSelection
+                        } label: {
+                            Text(otherRange)
+                        }.fixedSize()
+                    }.fixedSize()
+                    rangeSelection.labelsHidden().frame(maxWidth: 160)
+                }
+            }
+            Spacer()
+            metricPills
         }
-        .fixedSize()
+    }
+
+    private var otherRange: String {
+        switch range {
+        case .today: L("Today", "I dag")
+        case .yesterday: L("Yesterday", "I går")
+        case .year: L("1 year", "1 år")
+        case .all: L("All", "Alt")
+        default: L("More", "Mer")
+        }
     }
 
     private func rangePill(_ title: String, value: SpendHistoryRange) -> some View {
@@ -206,156 +287,244 @@ struct HistoryPane: View {
         .accessibilityAddTraits(metric == value ? .isSelected : [])
     }
 
-    private var summary: some View {
-        let total = history.total(range)
-        let rows = history.sources(range)
+    private func overview(_ report: UsageBreakdown) -> some View {
+        let total = report.total
+        let providers = report.providers.keys.sorted {
+            value(report.providers[$0]!) > value(report.providers[$1]!)
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 22) {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(metric == .tokens ? L("Processed tokens", "Behandlede tokens") : SpendCopy.title)
+                        .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    Text(metric == .tokens ? compact(total.tokens) : cost(total))
+                        .font(.system(size: 30, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.6)
+                        .help(total.tokens.formatted() + " · " + cost(total))
+                    Text(sessions(total) + " · " + L("\(total.events) requests", "\(total.events) forespørsler"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(providers, id: \.self) { tool in
+                        if let row = report.providers[tool] {
+                            Button { provider = provider == tool ? nil : tool } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Circle().fill(color(tool)).frame(width: 8, height: 8)
+                                        Text(Self.name(tool)).lineLimit(1).fontWeight(.medium)
+                                        Spacer()
+                                        Text(metric == .tokens ? compact(row.tokens) : cost(row))
+                                            .monospacedDigit().fontWeight(.semibold)
+                                    }
+                                    Text([share(row, of: total), sessions(row), metric == .tokens ? cost(row) : compact(row.tokens) + " tokens"].joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }.frame(width: 235, alignment: .leading)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(range == .hours24 ? L("Hourly usage", "Bruk per time") : L("Usage over time", "Bruk over tid"))
+                        .font(.callout.weight(.medium))
+                    chart(report, providers: providers)
+                }
+            }
+            if metric == .cost {
+                Text(SpendCopy.notBill + " · " + SpendCopy.recorded + " " + money(total.recordedUSD)
+                     + " · " + SpendCopy.estimated + " " + money(total.estimatedUSD))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if total.unpricedEvents > 0 {
+                Text("\(total.unpricedEvents) " + SpendCopy.unpriced + " · " +
+                     L("Select a model below to set prices.", "Velg en modell nedenfor for å angi priser."))
+                    .font(.callout).foregroundStyle(.orange)
+            }
+        }.card(horizontal: 16, vertical: 14)
+    }
+
+    private func sessions(_ total: SpendTotal) -> String {
+        let n = total.sessions.count
+        if n == 0 { return L("Sessions unknown", "Ukjent antall økter") }
+        return n == 1 ? L("1 session", "1 økt") : L("\(n) sessions", "\(n) økter")
+    }
+
+    private func chart(_ report: UsageBreakdown, providers: [SpendProvider]) -> some View {
+        Chart(report.series) { point in
+            if report.times.count == 1 {
+                BarMark(x: .value(L("Provider", "Leverandør"), Self.name(point.provider)),
+                        y: .value(metric == .cost ? "USD" : "Tokens", value(point.total)))
+                    .foregroundStyle(color(point.provider)).cornerRadius(4)
+            } else {
+                LineMark(x: .value(L("Time", "Tid"), point.start),
+                         y: .value(metric == .cost ? "USD" : "Tokens", value(point.total)))
+                    .foregroundStyle(by: .value(L("Provider", "Leverandør"), point.provider.rawValue))
+                    .interpolationMethod(.monotone)
+                    .lineStyle(.init(lineWidth: 1.8))
+            }
+        }
+        .chartForegroundStyleScale(domain: providers.map(\.rawValue), range: providers.map(color))
+        .chartLegend(.hidden)
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
+        .chartYAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { mark in
+                AxisGridLine().foregroundStyle(.secondary.opacity(0.15))
+                AxisValueLabel {
+                    if let n = mark.as(Double.self) {
+                        Text(n.formatted(.number.notation(.compactName).locale(Localized.appLocale)))
+                    }
+                }
+            }
+        }
+        .frame(height: 174)
+    }
+
+    private func tokenMix(_ total: SpendTotal) -> some View {
+        let items: [(String, Int, Color)] = [
+            (L("Uncached input", "Ubufret inndata"), total.inputTokens, .blue),
+            (L("Cache read", "Lest fra buffer"), total.cacheReadTokens, .indigo),
+            (L("Cache write", "Skrevet til buffer"), total.cacheWriteTokens, .teal),
+            (L("Output", "Utdata"), total.outputTokens, .orange)
+        ]
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                ForEach(items.indices, id: \.self) { i in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Circle().fill(items[i].2).frame(width: 7, height: 7)
+                            Text(items[i].0).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(compact(items[i].1)).fontWeight(.semibold).help(items[i].1.formatted())
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(L("Cache savings", "Spart med buffer")).font(.caption).foregroundStyle(.secondary)
+                    Text(total.pricedEvents == 0 ? "—" : money(total.savingsUSD)).fontWeight(.semibold)
+                }.help(L("Estimated savings on cache reads with known rates.",
+                         "Anslått besparelse ved bufferlesing med kjente priser."))
+            }
+            GeometryReader { frame in
+                HStack(spacing: 0) {
+                    ForEach(items.indices, id: \.self) { i in
+                        items[i].2.frame(width: frame.size.width * CGFloat(items[i].1) / CGFloat(max(1, total.tokens)))
+                    }
+                }.clipShape(Capsule())
+            }.frame(height: 7)
+        }.card(horizontal: 16, vertical: 13)
+    }
+
+    private struct Detail: Identifiable {
+        let id: String
+        let name: String
+        let provider: SpendProvider?
+        let total: SpendTotal
+    }
+
+    private var periodTitle: String {
+        switch range.granularity {
+        case .hour: L("Hour", "Time")
+        case .weekOfYear: L("Week", "Uke")
+        case .month: L("Month", "Måned")
+        default: L("Day", "Dag")
+        }
+    }
+
+    private func details(_ report: UsageBreakdown) -> [Detail] {
+        var items: [Detail]
+        if byTime {
+            items = report.times.map { date, total in
+                let style = Date.FormatStyle().locale(Localized.appLocale).month(.abbreviated)
+                let name = switch range.granularity {
+                case .hour: date.formatted(style.day().hour().minute().timeZone(.specificName(.short)))
+                case .month: date.formatted(style.year())
+                default: date.formatted(style.day().year())
+                }
+                return Detail(id: date.ISO8601Format(), name: name, provider: nil, total: total)
+            }
+        } else {
+            items = report.models.map { Detail(id: $0.id, name: $0.model, provider: $0.provider, total: $0.total) }
+        }
+        func key(_ row: Detail) -> Double {
+            switch sort {
+            case .tokens: Double(row.total.tokens)
+            case .cost: row.total.dollars
+            case .share: value(row.total)
+            case .name: 0
+            }
+        }
+        return items.sorted { left, right in
+            let (a, b) = descending ? (right, left) : (left, right)
+            if sort == .name, !byTime, a.name != b.name { return a.name < b.name }
+            return (key(a), a.id) < (key(b), b.id)
+        }
+    }
+
+    private func column(_ title: String, _ key: SortColumn) -> some View {
+        Button {
+            descending = sort == key ? !descending : key != .name
+            sort = key
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                if key == sort { Image(systemName: descending ? "chevron.down" : "chevron.up").font(.caption2) }
+            }
+        }.buttonStyle(.plain).foregroundStyle(.secondary)
+    }
+
+    private func breakdown(_ report: UsageBreakdown) -> some View {
+        let title = L("Model", "Modell")
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(metric == .cost ? SpendCopy.title : L("Token Volume", "Tokenvolum"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(summaryTint)
+            HStack {
+                SectionHeader(title: L("Breakdown", "Fordeling"))
                 Spacer()
-                Text(metric == .cost ? SpendCopy.notBill : L("Input, output and cache", "Inndata, utdata og hurtigbuffer"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                Picker(L("Group by", "Grupper etter"), selection: $byTime) {
+                    Text(title).tag(false)
+                    Text(periodTitle).tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 165)
             }
-            Text(format(total))
-                .font(.system(size: 32, weight: .bold, design: .rounded))
-                .monospacedDigit()
-            if metric == .cost, total.unpricedEvents > 0 {
-                NoticeCallout(
-                    icon: "exclamationmark.triangle",
-                    text: L("\(total.unpricedEvents) usage records are excluded from API value because model pricing is missing.",
-                            "\(total.unpricedEvents) bruksposter er utelatt fra API-verdien fordi modellpriser mangler."),
-                    tint: .orange
-                )
-            }
-            if !rows.isEmpty {
-                CardDivider()
-                let colors = sourceColors
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                    ForEach(rows) { row in
-                        let name = model.spendSourceName(row.source)
-                        GridRow {
-                            HStack(spacing: 7) {
-                                Circle().fill(colors[row.source] ?? .gray).frame(width: 6.5, height: 6.5)
-                                Text(name.name).fontWeight(.medium)
-                                if let email = name.email {
-                                    Text(email).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-                                }
+            HStack {
+                column(byTime ? periodTitle : title, .name)
+                Spacer()
+                column(L("Cost", "Kostnad"), .cost).frame(width: 126, alignment: .trailing)
+                column(L("Share", "Andel"), .share).frame(width: 68, alignment: .trailing)
+                column("Tokens", .tokens).frame(width: 86, alignment: .trailing)
+            }.font(.caption)
+            LazyVStack(spacing: 9) {
+                ForEach(details(report)) { row in
+                    CardDivider()
+                    HStack {
+                        if let tool = row.provider {
+                            Circle().fill(color(tool)).frame(width: 7, height: 7)
+                            Button { price = PriceSelection(id: row.name) } label: {
+                                Text(row.name.isEmpty ? L("Unknown", "Ukjent") : row.name)
+                                    .lineLimit(1).truncationMode(.middle)
+                                Image(systemName: "pencil").foregroundStyle(.secondary)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(format(row.total))
-                                .fontWeight(.semibold)
-                                .monospacedDigit()
-                                .gridColumnAlignment(.trailing)
-                        }
-                        .font(.system(size: 12.5))
-                    }
+                            .disabled(model.isDemo || row.name.isEmpty).buttonStyle(.plain)
+                            .help(Self.name(tool) + " · " + row.name + " · " + L("Edit prices", "Rediger priser"))
+                        } else { Text(row.name) }
+                        Spacer()
+                        Text(cost(row.total)).frame(width: 126, alignment: .trailing)
+                            .foregroundStyle(row.total.unpricedEvents > 0 ? Color.orange : Color.primary)
+                            .help("\(row.total.unpricedEvents) " + SpendCopy.unpriced)
+                        Text(share(row.total, of: report.total)).foregroundStyle(.secondary)
+                            .frame(width: 68, alignment: .trailing)
+                        Text(compact(row.total.tokens)).frame(width: 86, alignment: .trailing)
+                            .help(row.total.tokens.formatted())
+                    }.monospacedDigit().font(.callout)
                 }
             }
-        }
-        .card(tint: summaryTint, horizontal: 16, vertical: 14)
-    }
-
-    /// Oranges for Claude sources, greens for Codex, in order of size; the
-    /// other tools have one source each and keep their own color.
-    private var sourceColors: [String: Color] {
-        let claude: [Color] = [.orange, .red, .yellow, .brown, .pink]
-        let codex: [Color] = [.green, .teal, .mint, .cyan, .indigo]
-        var colors: [String: Color] = [:]
-        var used: [SpendProvider: Int] = [:]
-        for row in history.sources(.all) {
-            let palette = switch row.provider {
-            case .claude: claude
-            case .codex: codex
-            default: [Self.color(row.provider)]
-            }
-            let index = used[row.provider, default: 0]
-            colors[row.source] = palette[index % palette.count]
-            used[row.provider] = index + 1
-        }
-        return colors
-    }
-
-    private var chart: some View {
-        let buckets = history.buckets(range)
-        let colors = sourceColors
-        let keys = colors.keys.sorted()
-        return VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: L("Usage Over Time", "Bruk over tid"))
-            Chart(buckets) { bucket in
-                BarMark(
-                    x: .value(L("Date", "Dato"), bucket.start, unit: range.granularity),
-                    y: .value(metric == .cost ? L("Cost", "Kostnad") : L("Tokens", "Tokens"), value(bucket.total)))
-                .foregroundStyle(by: .value(L("Source", "Kilde"), bucket.source))
-                .cornerRadius(4)
-            }
-            .chartForegroundStyleScale(domain: keys, range: keys.map { colors[$0] ?? .gray })
-            .chartLegend(.hidden)
-            .chartXAxis {
-                if range == .today || range == .yesterday {
-                    AxisMarks(values: .stride(by: .day)) {
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
-                            .foregroundStyle(.primary.opacity(0.12))
-                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                    }
-                } else {
-                    AxisMarks(values: .automatic(desiredCount: 7))
-                }
-            }
-            .chartYAxis {
-                AxisMarks { mark in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
-                        .foregroundStyle(.primary.opacity(0.12))
-                    AxisValueLabel {
-                        if let number = mark.as(Double.self) { Text(axisLabel(number)) }
-                    }
-                }
-            }
-            .frame(height: 185)
-        }
-        .card(horizontal: 16, vertical: 14)
-    }
-
-    private var models: some View {
-        let top = history.topModels(range)
-        return VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: L("Top models", "Mest brukte modeller"))
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
-                ForEach(top) { row in
-                    GridRow {
-                        HStack(spacing: 7) {
-                            Circle().fill(Self.color(row.provider)).frame(width: 6.5, height: 6.5)
-                            Text(row.model.isEmpty ? L("Unknown", "Ukjent") : row.model)
-                                .fontWeight(.medium)
-                                .lineLimit(1).truncationMode(.middle)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(row.total.tokens.formatted(.number.notation(.compactName)))
-                            .monospacedDigit().foregroundStyle(.secondary)
-                            .gridColumnAlignment(.trailing)
-                        Text(row.total.pricedEvents == 0 && row.total.unpricedEvents > 0
-                             ? "—" : row.total.dollars.formatted(.currency(code: "USD")))
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
-                            .gridColumnAlignment(.trailing)
-                            .help(row.total.unpricedEvents > 0
-                                  ? L("\(row.total.unpricedEvents) requests have no known price and are excluded from cost.",
-                                      "\(row.total.unpricedEvents) forespørsler har ingen kjent pris og er utelatt fra kostnaden.")
-                                  : "")
-                    }
-                    .font(.system(size: 12.5))
-                }
-            }
-        }
-        .card(horizontal: 16, vertical: 14)
+        }.card(horizontal: 16, vertical: 14)
     }
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.spend.pendingFiles > 0 {
                 NoticeCallout(icon: "arrow.triangle.2.circlepath", text: SpendCopy.catchingUp(model.spend.pendingFiles), tint: .secondary)
+            }
+            if !model.spend.fileProblems.isEmpty {
+                let problems = model.spend.fileProblems.keys.sorted { $0.rawValue < $1.rawValue }
+                    .map { "\(Self.name($0)) · \(model.spend.fileProblems[$0] ?? 0)" }.joined(separator: "   ")
+                Text(L("Files with missing data", "Filer med manglende data") + "   " + problems)
+                    .font(.caption).foregroundStyle(.orange)
+            } else if model.spend.isPartial {
+                Text(SpendCopy.partial).font(.caption).foregroundStyle(.orange)
             }
             if model.spend.unreadableFiles > 0 {
                 NoticeCallout(
@@ -397,7 +566,7 @@ struct HistoryPane: View {
             return L("Up to 90 days across Macs. Older history and Overview cover this Mac. Shared requests count once under Multiple Macs.",
                      "Opptil 90 dager på tvers av Macer. Eldre historikk og Oversikt gjelder denne Macen. Delte forespørsler telles én gang under Flere Macer.")
         }
-        let since = history.firstDay ?? ""
+        let since = model.spendHistory.firstDay ?? ""
         return L("Daily totals saved on this Mac since \(since). Claude Code deletes its own logs after 30 days by default; OpenQuota keeps these totals. Costs are API-rate estimates, not your bill.",
                  "Dagstotaler lagret på denne Macen siden \(since). Claude Code sletter sine egne logger etter 30 dager som standard; OpenQuota beholder disse tallene. Kostnadene er anslag etter API-pris, ikke fakturaen din.")
     }
@@ -406,16 +575,23 @@ struct HistoryPane: View {
         metric == .cost ? total.dollars : Double(total.tokens)
     }
 
-    private func format(_ total: SpendTotal) -> String {
-        metric == .cost
-            ? total.dollars.formatted(.currency(code: "USD"))
-            : total.tokens.formatted(.number.notation(.compactName))
+    private func compact(_ number: Int) -> String {
+        number.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)).locale(Localized.appLocale))
     }
 
-    private func axisLabel(_ value: Double) -> String {
-        metric == .cost
-            ? value.formatted(.currency(code: "USD").precision(.fractionLength(0)))
-            : value.formatted(.number.notation(.compactName))
+    private func money(_ amount: Double) -> String {
+        amount.formatted(.currency(code: "USD").locale(Localized.appLocale))
+    }
+
+    private func cost(_ total: SpendTotal) -> String {
+        total.pricedEvents == 0 && total.unpricedEvents > 0 ? L("Unpriced", "Uten pris") : money(total.dollars)
+    }
+
+    private func share(_ row: SpendTotal, of total: SpendTotal) -> String {
+        guard value(total) > 0 else { return "—" }
+        let fraction = value(row) / value(total)
+        if fraction > 0 && fraction < 0.001 { return "<0.1%" }
+        return fraction.formatted(.percent.precision(.fractionLength(1)).locale(Localized.appLocale))
     }
 
     static func name(_ provider: SpendProvider) -> String {
@@ -433,16 +609,8 @@ struct HistoryPane: View {
         }
     }
 
-    static func color(_ provider: SpendProvider) -> Color {
-        switch provider {
-        case .claude: .orange
-        case .codex: .green
-        case .opencode: .blue
-        case .vibe: .purple
-        case .copilot: .gray
-        case .antigravity: .indigo
-        default: .teal
-        }
+    private func color(_ provider: SpendProvider) -> Color {
+        SpendPanel.tileAccent(provider, colorScheme: colorScheme)
     }
 }
 #endif

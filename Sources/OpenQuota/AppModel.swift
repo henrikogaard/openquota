@@ -412,6 +412,8 @@ final class AppModel {
                 else { return nil }
                 return UsageSync(folder: folder, id: id, name: self?.usageDeviceName ?? "")
             }
+            await scanner.preparePricing(.current())
+            guard !Task.isCancelled else { return }
             let summary = await scanner.scan(sources: sources, importFolder: imports)
             guard !Task.isCancelled else { return }
             let ready = summary.pendingFiles == 0 && !summary.pricingUnavailable

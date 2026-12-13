@@ -28,6 +28,8 @@ struct ModelRates: Sendable, Equatable {
 
     /// Rate multiplier for the model's "fast" variant (1 when the model has none).
     var fastMultiplier: Double = 1
+    /// Local flat prices replace catalog tiers, including both cache-write buckets.
+    var isCustom = false
 
     /// The same rates with every dollar figure scaled — used to price `-fast` model slugs off their
     /// base entry.
@@ -43,7 +45,8 @@ struct ModelRates: Sendable, Equatable {
             cacheReadAbove200kPerMillion: cacheReadAbove200kPerMillion.map { $0 * factor },
             cacheReadIsExplicit: cacheReadIsExplicit,
             longContextThresholdTokens: longContextThresholdTokens,
-            fastMultiplier: 1
+            fastMultiplier: 1,
+            isCustom: isCustom
         )
     }
 }
@@ -72,6 +75,14 @@ extension ModelRates {
     /// explicit `above_1hr` fields where present).
     private static let cacheWrite1hInputMultiplier = 2.0
 
+    /// Replacing a cache read with plain input keeps the prompt length (and thus the tier) fixed.
+    func cacheSavings(for tokens: TokenBreakdown) -> Double {
+        let long = tokens.promptTokens > longContextThresholdTokens
+        let input = selectedRate(base: inputPerMillion, longContext: inputAbove200kPerMillion, useLongContextRates: long)
+        let read = selectedRate(base: cacheReadPerMillion, longContext: cacheReadAbove200kPerMillion, useLongContextRates: long)
+        return cost(tokens.cacheRead, at: max(0, input - read)) * (tokens.isFast ? fastMultiplier : 1)
+    }
+
     /// Dollar cost of one request at these rates, applying the request-wide long-context tier and
     /// fast multiplier. Aggregated sources can opt out when their totals do not preserve request boundaries.
     func costDollars(for tokens: TokenBreakdown, applyLongContextRates: Bool = true) -> Double {
@@ -85,11 +96,7 @@ extension ModelRates {
                                           useLongContextRates: useLongContextRates)
         let cacheReadRate = selectedRate(base: cacheReadPerMillion, longContext: cacheReadAbove200kPerMillion,
                                          useLongContextRates: useLongContextRates)
-        let cacheWrite1hRate = selectedRate(
-            base: inputPerMillion,
-            longContext: inputAbove200kPerMillion,
-            useLongContextRates: useLongContextRates
-        ) * Self.cacheWrite1hInputMultiplier
+        let cacheWrite1hRate = isCustom ? cacheWriteRate : inputRate * Self.cacheWrite1hInputMultiplier
 
         let cost = cost(tokens.input, at: inputRate)
             + cost(tokens.output, at: outputRate)
