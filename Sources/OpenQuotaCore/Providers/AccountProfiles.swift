@@ -145,6 +145,7 @@ public struct ProfiledProvider: UsageProvider {
     private let base: any UsageProvider
 
     public var id: String { profile.providerID }
+    fileprivate var missingAccountID: String { "\(id)@\(profile.id)" }
     public var displayName: String { base.displayName }
     public var dashboardURL: URL? { base.dashboardURL }
 
@@ -156,7 +157,7 @@ public struct ProfiledProvider: UsageProvider {
     public func accounts() async throws -> [AccountDescriptor] {
         let underlying = try await base.accounts()
         if underlying.isEmpty {
-            return [.init(account: .init(providerID: id, id: "\(id)@\(profile.id)", label: profile.label),
+            return [.init(account: .init(providerID: id, id: missingAccountID, label: profile.label),
                           source: .configFile)]
         }
         return underlying.map { descriptor in
@@ -203,5 +204,17 @@ public struct ProfiledProvider: UsageProvider {
         AccountIdentity.makeID(
             providerID: profile.providerID,
             identityKey: "\(profile.id)/\(originalID)")
+    }
+}
+
+extension UsageProvider {
+    /// A local login can disappear between opening its details and pressing
+    /// Refresh. Only a missing-file placeholder may switch to a new identity.
+    public func localAccountForRetry(id: String?) async throws -> AccountDescriptor? {
+        let available = try await accounts()
+        if let id, id != (self as? ProfiledProvider)?.missingAccountID {
+            return available.first { $0.id == id }
+        }
+        return available.count == 1 ? available.first : nil
     }
 }

@@ -431,12 +431,13 @@ final class AppModel {
             }
             return Self.isDetectedLocal(provider) && AccountOrder.providerKey(providerID) == key
         }
-        guard let provider = providers.first(where: matches) else { return }
-        let accounts = try await provider.accounts()
-        // Signing in can replace the missing-file placeholder with a real ID.
-        guard let account = accounts.first(where: { $0.id == accountID })
-                ?? (accounts.count == 1 ? accounts.first : nil),
-              providers.contains(where: matches) else { throw ProviderError.notLoggedIn }
+        guard let provider = providers.first(where: { matches($0) }) else { return }
+        guard let account = try await provider.localAccountForRetry(id: accountID) else {
+            throw ProviderError.badResponse(L(
+                "This local account is unavailable. Check the selected sign-in and try again.",
+                "Den lokale kontoen er utilgjengelig. Sjekk den valgte påloggingen og prøv igjen."))
+        }
+        guard providers.contains(where: { matches($0) }) else { return }
         if let accountID, accountID != account.id {
             await store.remove(accountID: accountID)
         }

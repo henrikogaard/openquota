@@ -332,7 +332,7 @@ struct AccountsPane: View {
             }
             model.requestedAccountID = nil
         }
-        .task { await reload() }
+        .task(id: Set(model.snapshots.map(\.account.id))) { await reload() }
         .sheet(isPresented: $adding, onDismiss: reloadSoon) {
             AddAccountSheet(model: model) { adding = false }
         }
@@ -388,9 +388,17 @@ struct AccountsPane: View {
 
     private func reload() async {
         guard !model.isDemo else { return }
-        do { saved = try await model.savedAccounts() }
-        catch { errorText = (error as? ProviderError)?.userMessage ?? error.localizedDescription }
-        detected = await model.detectedLocalProviders()
+        do {
+            let accounts = try await model.savedAccounts()
+            guard !Task.isCancelled else { return }
+            saved = accounts
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorText = (error as? ProviderError)?.userMessage ?? error.localizedDescription
+        }
+        let local = await model.detectedLocalProviders()
+        guard !Task.isCancelled else { return }
+        detected = local
         if selected == nil, selection != AppModel.healthSelection { selection = items.first?.id }
     }
 }
@@ -522,7 +530,7 @@ struct AccountListRow: View {
                 }
             }
             Spacer(minLength: 4)
-            if snapshot?.errorMessage != nil {
+            if snapshot?.healthIssue != nil {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
@@ -660,7 +668,7 @@ struct AccountDetail: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var heroTint: Color? {
-        if snapshot?.errorMessage != nil { return .orange }
+        if snapshot?.healthIssue != nil { return .orange }
         guard let worst = snapshot?.windows.compactMap(\.fractionUsed).max() else { return nil }
         return Tokens.healthColor(fractionUsed: worst, colorScheme: colorScheme)
     }
@@ -743,7 +751,7 @@ struct AccountDetail: View {
                     SameAccountWarning(labels: same.map { $0.account.label ?? L("Default", "Standard") })
                 }
             }
-            if let snapshot, !snapshot.windows.isEmpty || snapshot.errorMessage != nil
+            if let snapshot, !snapshot.windows.isEmpty || snapshot.healthIssue != nil
                 || (["openrouter", "opencode-console"].contains(snapshot.providerID) && snapshot.creditsRemaining != nil) {
                 Section(snapshot.isStale && snapshot.lastSuccessfulAt != nil
                         ? L("Usage · Saved reading", "Bruk · Lagret måling") : L("Usage", "Bruk")) {
@@ -789,7 +797,7 @@ struct AccountDetail: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    if snapshot.errorMessage != nil, let attemptedAt = snapshot.lastAttemptedAt {
+                    if snapshot.healthIssue != nil, let attemptedAt = snapshot.lastAttemptedAt {
                         LabeledContent(L("Last attempt", "Siste forsøk")) {
                             Text(timestamp(attemptedAt))
                         }
