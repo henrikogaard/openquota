@@ -181,6 +181,12 @@ CLI folder's email.
   the start.
 - A file over 8 GiB is skipped and counted as partial. Plain logs below
   that limit can be read over several passes.
+- **Usage → Recheck logs** rereads previously unreadable files even when
+  their size and modification time are unchanged. For a damaged file,
+  OpenQuota stages the replacement usage rows until the scan completes
+  and verifies that previously retained request IDs are still present.
+  A truncated or still-damaged replacement keeps the earlier entries and
+  the warning. The same limits on older daily totals apply to rechecks.
 - Turning log reading off stops reading but keeps the database.
   **Settings → Usage → Delete History…** deletes it; the next scan rebuilds
   whatever the logs still hold.

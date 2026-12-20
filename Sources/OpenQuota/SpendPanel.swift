@@ -52,6 +52,17 @@ struct SpendPanel: View {
         }
     }
 
+    private func openHistory() {
+        model.usageDevice = model.usageDevices.isEmpty ? nil : model.localDevice
+        model.requestedCost = switch period {
+        case .today: .today
+        case .yesterday: .yesterday
+        case .sevenDays: .days7
+        case .thirtyDays: .days30
+        }
+        onOpenHistory?()
+    }
+
     private var spendCard: some View {
         let totals = model.spend.providerTotals(period: period)
         let providers = SpendProvider.allCases.filter {
@@ -71,17 +82,8 @@ struct SpendPanel: View {
                 Text(SpendCopy.thisMac)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                if let onOpenHistory {
-                    Button {
-                        model.usageDevice = model.usageDevices.isEmpty ? nil : model.localDevice
-                        model.requestedCost = switch period {
-                        case .today: .today
-                        case .yesterday: .yesterday
-                        case .sevenDays: .days7
-                        case .thirtyDays: .days30
-                        }
-                        onOpenHistory()
-                    } label: {
+                if onOpenHistory != nil {
+                    Button(action: openHistory) {
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 10, weight: .semibold))
                             .modifier(InlineIconHover())
@@ -125,7 +127,18 @@ struct SpendPanel: View {
             }
 
             if let warning {
-                NoticeCallout(icon: "info.circle", text: warning, tint: .secondary)
+                if model.spend.warning(for: total) == .partial, onOpenHistory != nil {
+                    Button(action: openHistory) {
+                        HStack(spacing: 6) {
+                            NoticeCallout(icon: "info.circle", text: warning)
+                            Text(L("Review", "Se mer")).font(.caption).foregroundStyle(.tint)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    NoticeCallout(icon: "info.circle", text: warning)
+                }
             }
 
             if let updated = model.spend.scannedAt {

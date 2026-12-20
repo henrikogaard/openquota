@@ -141,6 +141,31 @@ final class AccountProfilesTests: XCTestCase {
         XCTAssertEqual(snapshot.providerID, "grok")
     }
 
+    func test_localRetryDoesNotSwitchToTheOnlyRemainingLogin() async throws {
+        let first = AccountDescriptor(account: .init(providerID: "grok", id: "grok@a"), source: .configFile)
+        let second = AccountDescriptor(account: .init(providerID: "grok", id: "grok@b"), source: .configFile)
+        let both = StaticProfileTestProvider(accounts: [first, second])
+        let remaining = StaticProfileTestProvider(accounts: [second])
+        let profile = LocalAccountProfile(id: "work", providerID: "grok", label: "Work", credentialPath: "/unused")
+        let original = ProfiledProvider(profile: profile, base: both)
+        let current = ProfiledProvider(profile: profile, base: remaining)
+        let originalIDs = try await original.accounts().map(\.id)
+        let detected = try await remaining.localAccountForRetry(id: first.id)
+        let departed = try await current.localAccountForRetry(id: originalIDs[0])
+        let retained = try await current.localAccountForRetry(id: originalIDs[1])
+        XCTAssertNil(detected)
+        XCTAssertNil(departed)
+        XCTAssertEqual(retained?.id, originalIDs[1])
+
+        let empty = ProfiledProvider(profile: profile, base: StaticProfileTestProvider(accounts: []))
+        let placeholder = try await empty.accounts().first?.id
+        let placeholderID = try XCTUnwrap(placeholder)
+        let restored = try await current.localAccountForRetry(id: placeholderID)
+        let ambiguous = try await original.localAccountForRetry(id: placeholderID)
+        XCTAssertEqual(restored?.id, originalIDs[1])
+        XCTAssertNil(ambiguous)
+    }
+
     func test_singleAccountProfileUsesOnlyProfileLabel() async throws {
         let descriptor = AccountDescriptor(
             account: AccountIdentity(providerID: "grok", id: "grok@1", label: "Old label"),

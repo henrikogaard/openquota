@@ -129,7 +129,7 @@ public struct CodexUsageProvider: UsageProvider {
         guard let executable = CodexExecutableResolver.resolve(
             preferredPath: storedExecutable?.path ?? executablePath,
             environment: environment) else {
-            throw ProviderError.badResponse(Localized.text("Codex CLI was not found", "Fant ikke Codex CLI"))
+            throw ProviderError.cliUnavailable(Localized.text("Codex CLI was not found", "Fant ikke Codex CLI"))
         }
         let home = try store.codexHome(for: connection)
         let accountRead = try await CodexAppServerClient.readAccount(
@@ -160,9 +160,15 @@ public enum CodexAppServerClient {
             requestTimeout: min(requestTimeout, 30),
             environment: environment) { session in
             try session.initialize()
-            let account = try session.request(
+            var account = try session.request(
                 method: "account/read",
                 params: ["refreshToken": false])
+            // Give Codex one chance to recover its own session in this home.
+            // Never retry malformed replies or switch account types.
+            if let reply = account as? [String: Any], reply["account"] is NSNull,
+               reply["requiresOpenaiAuth"] as? Bool == true {
+                account = try session.request(method: "account/read", params: ["refreshToken": true])
+            }
             let accountInfo = try chatGPTAccount(from: account)
             let limits = try session.request(
                 method: "account/rateLimits/read",
@@ -222,13 +228,25 @@ public enum CodexAppServerClient {
     }
 
     private static func chatGPTAccount(from result: Any) throws -> (planType: String?, email: String?, type: String) {
+        if let reply = result as? [String: Any], reply["account"] is NSNull {
+            if reply["requiresOpenaiAuth"] as? Bool == false {
+                throw ProviderError.cliUnavailable(Localized.text(
+                    "This Codex provider does not use ChatGPT. Check the selected CLI and provider.",
+                    "Denne Codex-leverandøren bruker ikke ChatGPT. Sjekk valgt CLI og leverandør."))
+            }
+            throw ProviderError.signInRequired(Localized.text(
+                "Codex found no signed-in account. Reconnect with ChatGPT.",
+                "Codex fant ingen pålogget konto. Koble til ChatGPT på nytt."))
+        }
         guard let object = result as? [String: Any],
               let account = object["account"] as? [String: Any],
               let type = account["type"] as? String else {
-            throw ProviderError.badResponse(Localized.text("Codex account information is unavailable", "Kontoinformasjon fra Codex er ikke tilgjengelig"))
+            throw ProviderError.cliUnavailable(Localized.text(
+                "Codex returned incomplete account details. Retry or check the Codex CLI version.",
+                "Codex returnerte ufullstendig kontoinformasjon. Prøv igjen eller sjekk versjonen av Codex CLI."))
         }
         guard type == "chatgpt" else {
-            throw ProviderError.badResponse(Localized.text("Sign in with ChatGPT to use subscription limits", "Logg inn med ChatGPT for å se abonnementsgrensene"))
+            throw ProviderError.signInRequired(Localized.text("Sign in with ChatGPT to use subscription limits", "Logg inn med ChatGPT for å se abonnementsgrensene"))
         }
         return (account["planType"] as? String, account["email"] as? String, type)
     }
@@ -369,7 +387,7 @@ private final class CodexAppServerSession: @unchecked Sendable {
             try process.run()
         } catch {
             closePipes()
-            throw ProviderError.badResponse(Localized.text(
+            throw ProviderError.cliUnavailable(Localized.text(
                 "Could not launch Codex. Choose an executable Codex CLI and check that its installation and account directory are accessible.",
                 "Kunne ikke starte Codex. Velg en kjørbar Codex CLI og sjekk at installasjonen og kontomappen er tilgjengelige."))
         }
@@ -430,10 +448,23 @@ private final class CodexAppServerSession: @unchecked Sendable {
                 continue
             }
             guard numericID(message["id"]) == requestID else { continue }
-            guard message["error"] == nil else {
+            if let error = message["error"] {
+                // Decode only explicit status codes. Diagnostics may contain account data.
+                switch (error as? [String: Any])?["code"] as? Int {
+                case 401, 403:
+                    throw ProviderError.signInRequired(Localized.text(
+                        "Codex rejected this sign-in. Reconnect with ChatGPT.",
+                        "Codex avviste denne påloggingen. Koble til ChatGPT på nytt."))
+                case 429: throw ProviderError.rateLimited(retryAfter: nil)
+                case -32601:
+                    throw ProviderError.cliUnavailable(Localized.text(
+                        "This Codex CLI lacks the requested method. Check the selected CLI version.",
+                        "Denne Codex CLI-en mangler den forespurte metoden. Sjekk valgt CLI-versjon."))
+                default: break
+                }
                 throw ProviderError.badResponse(Localized.text(
-                    "Codex rejected \(method). Update the selected Codex CLI and try again.",
-                    "Codex avviste \(method). Oppdater Codex CLI og prøv igjen."))
+                    "Codex rejected \(method). Try again later.",
+                    "Codex avviste \(method). Prøv igjen senere."))
             }
             guard let result = message["result"] else {
                 throw ProviderError.badResponse(Localized.text("Codex app-server response is incomplete", "Svaret fra Codex app-server er ufullstendig"))
@@ -618,14 +649,14 @@ private final class CodexAppServerSession: @unchecked Sendable {
         // tokens or account data. Only emit fixed, actionable categories.
         if diagnostic.contains("node") &&
             (diagnostic.contains("no such file") || diagnostic.contains("not found")) {
-            return .badResponse(Localized.text("Codex could not find Node.js. Reinstall Codex with Homebrew, or choose the Codex executable from your active Node.js installation.", "Codex fant ikke Node.js. Installer Codex på nytt med Homebrew, eller velg Codex-filen fra Node.js-installasjonen du bruker."))
+            return .cliUnavailable(Localized.text("Codex could not find Node.js. Reinstall Codex with Homebrew, or choose the Codex executable from your active Node.js installation.", "Codex fant ikke Node.js. Installer Codex på nytt med Homebrew, eller velg Codex-filen fra Node.js-installasjonen du bruker."))
         }
         if diagnostic.contains("app-server") &&
             (diagnostic.contains("unrecognized") || diagnostic.contains("unexpected argument")) {
-            return .badResponse(Localized.text("This Codex CLI does not support app-server. Update Codex, then choose the updated executable.", "Denne Codex CLI-en støtter ikke app-server. Oppdater Codex og velg den oppdaterte filen."))
+            return .cliUnavailable(Localized.text("This Codex CLI does not support app-server. Update Codex, then choose the updated executable.", "Denne Codex CLI-en støtter ikke app-server. Oppdater Codex og velg den oppdaterte filen."))
         }
         let status = process.isRunning ? "" : " (exit \(process.terminationStatus))"
-        return .badResponse(Localized.text(
+        return .cliUnavailable(Localized.text(
             "Codex app-server stopped\(status). Check that the selected CLI runs “codex app-server” in Terminal, update Codex, then try again.",
             "Codex app-server stoppet\(status). Sjekk at «codex app-server» kjører i Terminal, oppdater Codex og prøv igjen."))
     }

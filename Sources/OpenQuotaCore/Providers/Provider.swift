@@ -46,11 +46,18 @@ public protocol UsageProvider: Sendable {
     func refresh(account: AccountDescriptor) async throws -> UsageSnapshot
 }
 
+/// Kept separately from localized messages, including across launches.
+public enum RecoveryAction: String, Codable, Sendable {
+    case signIn, checkCLI, rateLimited, retry, awaitReading
+}
+
 /// Errors surfaced to the user; every case must have a short readable message.
 public enum ProviderError: Error, Sendable, Equatable {
     case notLoggedIn
     case noAccounts
     case unauthorized
+    case signInRequired(String)
+    case cliUnavailable(String)
     case rateLimited(retryAfter: TimeInterval?)
     case serverError(Int)
     case network(String)
@@ -59,8 +66,19 @@ public enum ProviderError: Error, Sendable, Equatable {
     /// Nothing to show yet (e.g. Claude Code hasn't written a status line). Not an error.
     case awaitingReading
 
+    public var recoveryAction: RecoveryAction {
+        switch self {
+        case .unauthorized, .notLoggedIn, .signInRequired: .signIn
+        case .cliUnavailable: .checkCLI
+        case .rateLimited: .rateLimited
+        case .awaitingReading: .awaitReading
+        case .badResponse, .network, .serverError, .timedOut, .noAccounts: .retry
+        }
+    }
+
     public var userMessage: String {
         switch self {
+        case .signInRequired(let message), .cliUnavailable(let message): message
         case .notLoggedIn: Localized.text("Not signed in", "Ikke logget inn")
         case .noAccounts: Localized.text("No accounts configured", "Ingen kontoer er lagt til")
         case .unauthorized:

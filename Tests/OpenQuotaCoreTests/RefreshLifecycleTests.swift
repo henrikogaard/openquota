@@ -75,6 +75,86 @@ final class RefreshLifecycleTests: XCTestCase {
         XCTAssertEqual(stats.maxActiveFetches, 3)
     }
 
+    func test_individualRetriesShareTheScheduledConcurrencyLimit() async {
+        let accounts = (0..<6).map { descriptor("p@\($0)") }
+        let probe = RefreshTestProbe(fetchDelayNanoseconds: 20_000_000)
+        let provider = RefreshTestProvider(id: "p", accounts: accounts, probe: probe)
+        var config = RefreshScheduler.Config()
+        config.maxConcurrentRefreshes = 2
+        let scheduler = RefreshScheduler(providers: [provider], store: SnapshotStore(), config: config)
+        await withTaskGroup(of: Void.self) { group in
+            for account in accounts {
+                group.addTask { await scheduler.refresh(provider: provider, account: account) }
+            }
+        }
+        let stats = await probe.stats()
+        XCTAssertEqual(stats.fetches, accounts.count)
+        XCTAssertEqual(stats.maxActiveFetches, 2)
+    }
+
+    func test_reconnectCanRetryAfterAQueuedReadFails() async {
+        let accounts = [descriptor("p@first"), descriptor("p@reconnect")]
+        let probe = RefreshTestProbe(failures: [.timedOut, .unauthorized], fetchDelayNanoseconds: 30_000_000)
+        let provider = RefreshTestProvider(id: "p", accounts: accounts, probe: probe)
+        var config = RefreshScheduler.Config()
+        config.maxConcurrentRefreshes = 1
+        let store = SnapshotStore()
+        let scheduler = RefreshScheduler(providers: [provider], store: store, config: config)
+        let scheduled = Task { await scheduler.refreshAll() }
+        for _ in 0..<100 {
+            if await probe.stats().fetches > 0 { break }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        await scheduler.waitForRefresh(accountID: accounts[1].id)
+        let failed = await store.snapshot(for: accounts[1].id)
+        XCTAssertEqual(failed?.recoveryAction, .signIn)
+        await scheduler.refresh(provider: provider, account: accounts[1])
+        await scheduled.value
+        let recovered = await store.snapshot(for: accounts[1].id)
+        let stats = await probe.stats()
+        XCTAssertEqual(stats.fetches, 3)
+        XCTAssertEqual(stats.maxActiveFetches, 1)
+        XCTAssertNil(recovered?.healthIssue)
+        XCTAssertEqual(recovered?.account.plan, "Plus")
+    }
+
+    func test_nextRetryUsesScheduledPassesAndHonorsFailedClaudeCheck() {
+        let origin = Date(timeIntervalSince1970: 1_800_000_000)
+        var schedule = RefreshSchedule(nextPass: origin.addingTimeInterval(300),
+                                       interval: 300, automatic: [:], manual: [:])
+        let connection = SubscriptionConnection(kind: .claudeStatusLine, label: "Work",
+                                                directory: "/fixture", cliUsageCheck: true)
+        let id = connection.accountID
+        var snapshot = UsageSnapshot(account: .init(providerID: "claude", id: id), providerID: "claude",
+                                     errorMessage: "Check failed", lastAttemptedAt: origin)
+        XCTAssertEqual(schedule.nextRetry(for: snapshot, connection: connection), origin.addingTimeInterval(1800))
+        schedule.automatic[id] = origin.addingTimeInterval(1801)
+        XCTAssertEqual(schedule.nextRetry(for: snapshot, connection: connection), origin.addingTimeInterval(2100))
+        snapshot.errorMessage = nil
+        XCTAssertNil(schedule.nextRetry(for: snapshot, connection: connection))
+    }
+
+    func test_recoveryActionIsCachedAndClearedOnSuccess() async throws {
+        let account = descriptor("p@cached").account
+        let store = SnapshotStore()
+        await store.register(account: account)
+        let cases: [(ProviderError, RecoveryAction)] = [
+            (.unauthorized, .signIn), (.cliUnavailable("Missing"), .checkCLI),
+            (.rateLimited(retryAfter: 100), .rateLimited), (.timedOut, .retry)
+        ]
+        for (error, action) in cases {
+            await store.finishRefresh(accountID: account.id, result: .failure(error))
+            let encoded = try JSONEncoder.openQuota.encode(await store.snapshots)
+            let cached = try JSONDecoder.openQuota.decode([String: UsageSnapshot].self, from: encoded)
+            XCTAssertEqual(cached[account.id]?.recoveryAction, action)
+        }
+        await store.finishRefresh(accountID: account.id, result: .success(
+            UsageSnapshot(account: account, providerID: "p")))
+        let succeeded = await store.snapshot(for: account.id)
+        XCTAssertNil(succeeded?.healthIssue)
+        XCTAssertNil(succeeded?.recoveryAction)
+    }
+
     func test_forcedAndManualRefreshRespectRetryAfter() async throws {
         let account = descriptor("p@limited")
         let probe = RefreshTestProbe(

@@ -551,8 +551,12 @@ final class AntigravityStatusLineTests: XCTestCase {
                 calls.increment()
                 return twoMinutesAgo
             })
+        autoRequests.request(accountID: "a-different-connection")
         _ = try await autoProvider.refresh(account: descriptor)
         XCTAssertEqual(calls.value, 1)
+        autoRequests.request(accountID: descriptor.id)
+        XCTAssertNotNil(autoRequests.latest(for: descriptor.id))
+        XCTAssertNil(autoRequests.latest(for: "untouched-connection"))
 
         requests.request(now: Date())
         let manual = try await provider.refresh(account: descriptor)

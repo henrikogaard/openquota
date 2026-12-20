@@ -577,6 +577,46 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
         XCTAssertEqual(opened.value?.host, "auth.openai.com")
     }
 
+    func test_explicitlyMissingAccountGetsOneRefreshInSameHome() async throws {
+        let folder = try makeDirectory()
+        let home = try makeDirectory(inside: folder, name: "account")
+        for mode in ["recover", "signed-out", "missing-field", "other-provider"] {
+            let executable = try makeExecutable(in: folder, name: mode, script: serverScript(mode: mode))
+            do {
+                let result = try await CodexAppServerClient.readAccount(executable: executable, codexHome: home)
+                XCTAssertEqual(mode, "recover")
+                XCTAssertEqual(result.email, "fixture@example.com")
+            } catch let error as ProviderError {
+                XCTAssertNotEqual(mode, "recover")
+                XCTAssertEqual(error.recoveryAction, mode == "signed-out" ? .signIn : .checkCLI)
+                XCTAssertEqual(error.userMessage.contains("ChatGPT"), mode == "signed-out" || mode == "other-provider")
+            }
+            let requests = try String(contentsOf: home.appendingPathComponent(mode), encoding: .utf8)
+                .split(separator: "\n")
+            XCTAssertEqual(requests.count, mode == "missing-field" || mode == "other-provider" ? 1 : 2)
+            XCTAssertTrue(requests.first?.contains(#""refreshToken":false"#) == true)
+            if requests.count == 2 { XCTAssertTrue(requests[1].contains(#""refreshToken":true"#)) }
+        }
+    }
+
+    func test_rpcFailuresOfferOnlyRelevantRecoveryWithoutDiagnostics() async throws {
+        let folder = try makeDirectory()
+        let home = try makeDirectory(inside: folder, name: "account")
+        let cases: [(String, RecoveryAction)] = [
+            ("401", .signIn), ("429", .rateLimited), ("-32601", .checkCLI), ("-32603", .retry)
+        ]
+        for (code, action) in cases {
+            let executable = try makeExecutable(in: folder, name: code, script: serverScript(mode: code))
+            do {
+                _ = try await CodexAppServerClient.readAccount(executable: executable, codexHome: home)
+                XCTFail("Expected an error for code \(code)")
+            } catch let error as ProviderError {
+                XCTAssertEqual(error.recoveryAction, action)
+                XCTAssertFalse(error.userMessage.contains("private fixture"))
+            }
+        }
+    }
+
     func test_appServerRejectsAPIKeyOnlyAccountAndInvalidAuthHost() async throws {
         let directory = try makeDirectory()
         let home = try makeDirectory(inside: directory, name: "codex-home")
@@ -586,7 +626,7 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
             _ = try await CodexAppServerClient.readAccount(executable: apiOnly, codexHome: home)
             XCTFail("API key auth is not a subscription connection")
         } catch let error as ProviderError {
-            XCTAssertEqual(error, .badResponse(Localized.text("Sign in with ChatGPT to use subscription limits", "Logg inn med ChatGPT for å se abonnementsgrensene")))
+            XCTAssertEqual(error, .signInRequired(Localized.text("Sign in with ChatGPT to use subscription limits", "Logg inn med ChatGPT for å se abonnementsgrensene")))
         }
 
         let wrongHost = try makeExecutable(
@@ -742,6 +782,25 @@ final class SubscriptionCodexAppServerTests: XCTestCase {
                     ;;
                 *'"method":"account/read"'*)
                     case "$MODE" in
+                        401|429|-32601|-32603)
+                            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"private fixture"}}\\n' "$request_id" "$MODE"
+                            continue
+                            ;;
+                        recover|signed-out|missing-field|other-provider)
+                            echo "$message" >> "$CODEX_HOME/$MODE"
+                            if [ "$MODE" = other-provider ]; then
+                                printf '{"jsonrpc":"2.0","id":%s,"result":{"account":null,"requiresOpenaiAuth":false}}\\n' "$request_id"
+                                continue
+                            fi
+                            if [ "$MODE" = missing-field ]; then
+                                printf '{"jsonrpc":"2.0","id":%s,"result":{}}\\n' "$request_id"
+                                continue
+                            fi
+                            if [ "$MODE" = signed-out ] || [ "$request_id" = 1 ]; then
+                                printf '{"jsonrpc":"2.0","id":%s,"result":{"account":null,"requiresOpenaiAuth":true}}\\n' "$request_id"
+                                continue
+                            fi
+                            ;;
                         malformed) printf 'not-json\\n'; exit 0 ;;
                         oversized) printf '%1048577s\\n' x; exit 0 ;;
                         eof) exit 0 ;;

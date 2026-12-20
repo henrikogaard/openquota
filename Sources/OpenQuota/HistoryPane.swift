@@ -89,6 +89,9 @@ struct HistoryPane: View {
                     Text(L("Showing this Mac while preparing sync.", "Viser denne Macen mens synkronisering klargjøres."))
                         .foregroundStyle(.secondary)
                 }
+                if !model.spend.fileProblems.isEmpty || model.spend.recoveredFiles != nil {
+                    logRecovery
+                }
                 if model.spend.pricingUnavailable {
                     Text(SpendCopy.noPricing).foregroundStyle(.orange)
                 }
@@ -657,17 +660,45 @@ struct HistoryPane: View {
         }.card(horizontal: 16, vertical: 14)
     }
 
+    private var logRecovery: some View {
+        let summary = model.spend
+        let problems = summary.fileProblems.keys.sorted { $0.rawValue < $1.rawValue }
+            .map { "\(Self.name($0)) · \(summary.fileProblems[$0] ?? 0)" }.joined(separator: "   ")
+        let counts = [
+            summary.recoveredFiles.map { L("\($0) recovered", "\($0) gjenopprettet") },
+            L("\(summary.retryableFiles) unreadable", "\(summary.retryableFiles) uleselige"),
+            L("\(summary.skippedFiles) too large", "\(summary.skippedFiles) for store")
+        ].compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                if problems.isEmpty {
+                    Label(L("Log recheck complete", "Loggsjekk fullført"), systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label(L("Incomplete files on this Mac", "Ufullstendige filer på denne Macen") + "   " + problems,
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                Text(L("All dates", "Alle datoer") + " · " + counts)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if !problems.isEmpty {
+                Button(L("Recheck logs", "Sjekk logger igjen"), action: model.recheckLogs)
+                    .disabled(model.isDemo || !model.spendEnabled || model.spendScanning ||
+                              summary.pendingFiles > 0 || summary.retryableFiles == 0)
+                    .help(L("Recheck unreadable logs after repairs. Oversized files stay excluded.",
+                            "Sjekk uleselige logger på nytt etter reparasjon. For store filer utelates."))
+            }
+        }
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.spend.pendingFiles > 0 {
                 NoticeCallout(icon: "arrow.triangle.2.circlepath", text: SpendCopy.catchingUp(model.spend.pendingFiles), tint: .secondary)
             }
-            if !model.spend.fileProblems.isEmpty {
-                let problems = model.spend.fileProblems.keys.sorted { $0.rawValue < $1.rawValue }
-                    .map { "\(Self.name($0)) · \(model.spend.fileProblems[$0] ?? 0)" }.joined(separator: "   ")
-                Text(L("Files with missing data", "Filer med manglende data") + "   " + problems)
-                    .font(.caption).foregroundStyle(.orange)
-            } else if model.spend.isPartial {
+            if model.spend.fileProblems.isEmpty && model.spend.isPartial {
                 Text(SpendCopy.partial).font(.caption).foregroundStyle(.orange)
             }
             if model.spend.unreadableFiles > 0 {

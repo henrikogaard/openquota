@@ -43,7 +43,7 @@ public enum AntigravityCLIUsageCheck {
     ) async throws -> AntigravityUsageReading {
         guard let executable = resolveExecutable(
             preferredPath: executablePath, environment: environment, homeDirectory: homeDirectory) else {
-            throw ProviderError.badResponse(Localized.text(
+            throw ProviderError.cliUnavailable(Localized.text(
                 "Antigravity CLI (agy) was not found",
                 "Fant ikke Antigravity CLI (agy)"))
         }
@@ -283,7 +283,7 @@ public enum AntigravityCLIUsageCheck {
         do {
             try process.run()
         } catch {
-            throw ProviderError.badResponse(Localized.text(
+            throw ProviderError.cliUnavailable(Localized.text(
                 "Could not launch Antigravity CLI (agy).",
                 "Kunne ikke starte Antigravity CLI (agy)."))
         }
@@ -401,13 +401,25 @@ public enum AntigravityCLIUsageCheck {
 public final class AntigravityCLIRefreshRequests: @unchecked Sendable {
     private let lock = NSLock()
     private var requestedAt: Date?
+    private var requestedByAccount: [String: Date] = [:]
 
     public init() {}
 
-    public func request(now: Date = Date()) {
+    public func request(accountID: String? = nil, now: Date = Date()) {
         lock.lock()
-        requestedAt = now
-        lock.unlock()
+        defer { lock.unlock() }
+        if let accountID {
+            requestedByAccount[accountID] = now
+        } else {
+            requestedAt = now
+            requestedByAccount.removeAll()
+        }
+    }
+
+    func latest(for accountID: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestedByAccount[accountID] ?? requestedAt
     }
 
     public var latest: Date? {

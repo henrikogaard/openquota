@@ -8,13 +8,10 @@ import OpenQuotaCore
 @MainActor
 enum MenuBarGraphicRenderer {
     struct Entry {
-        var providerID: String
+        var summary: MenuBarItem
         var displayName: String
-        var accountLabel: String?
         var shortCode: String
         var disambiguator: String?
-        var percentRemaining: Double?
-        var isStale: Bool
     }
 
     private static let barHeight: CGFloat = 22
@@ -85,7 +82,7 @@ enum MenuBarGraphicRenderer {
         }
 
         let measured: [Measured] = entries.map { entry in
-            let pct = percentString(entry.percentRemaining)
+            let pct = entry.summary.compactPercentage
             let pctW = ceil(measure(pct, font: pctFont).width)
             let tag = entry.disambiguator
             let tagW = tag.map { ceil(measure($0, font: tagFont).width) + 2 } ?? 0
@@ -100,10 +97,11 @@ enum MenuBarGraphicRenderer {
             var x = padX
             for (idx, item) in measured.enumerated() {
                 if idx > 0 { x += itemGap }
-                let staleAlpha: CGFloat = item.entry.isStale ? 0.58 : 1.0
+                let summary = item.entry.summary
+                let staleAlpha: CGFloat = summary.isStale ? 0.58 : 1.0
                 let iconColor = primaryInk(isDark: isDark, alpha: staleAlpha * 0.94)
                 drawProviderGlyph(
-                    providerID: item.entry.providerID,
+                    providerID: summary.providerID,
                     displayName: item.entry.displayName,
                     forRing: false,
                     pointSize: 11.5,
@@ -117,7 +115,7 @@ enum MenuBarGraphicRenderer {
                     drawCenteredVertically(tag, font: tagFont, color: tagColor, x: textX)
                     textX += item.tagWidth
                 }
-                let pctColor = percentageColor(for: item.entry.percentRemaining, isStale: item.entry.isStale, isDark: isDark)
+                let pctColor = percentageColor(for: summary.percentRemaining, isStale: summary.isStale, isDark: isDark)
                 drawCenteredVertically(item.pctText, font: pctFont, color: pctColor, x: textX)
                 x += item.width
             }
@@ -173,7 +171,7 @@ enum MenuBarGraphicRenderer {
         }
 
         let columns: [Column] = entries.map { entry in
-            let pct = percentString(entry.percentRemaining)
+            let pct = entry.summary.compactPercentage
             let pctW = ceil(measure(pct, font: pctFont).width)
             let topW: CGFloat = usesIcons ? 14 : ceil(measure(entry.shortCode, font: codeFont, kerning: 0.35).width)
             let w = max(minColWidth, max(pctW, topW))
@@ -187,11 +185,12 @@ enum MenuBarGraphicRenderer {
             var x = padX
             for (idx, col) in columns.enumerated() {
                 if idx > 0 { x += colGap }
-                let staleAlpha: CGFloat = col.entry.isStale ? 0.58 : 1.0
+                let summary = col.entry.summary
+                let staleAlpha: CGFloat = summary.isStale ? 0.58 : 1.0
                 if usesIcons {
                     let iconColor = primaryInk(isDark: isDark, alpha: staleAlpha * 0.84)
                     drawProviderGlyph(
-                        providerID: col.entry.providerID,
+                        providerID: summary.providerID,
                         displayName: col.entry.displayName,
                         forRing: false,
                         pointSize: 9.2,
@@ -210,7 +209,7 @@ enum MenuBarGraphicRenderer {
                     )
                 }
 
-                let pctColor = percentageColor(for: col.entry.percentRemaining, isStale: col.entry.isStale, isDark: isDark)
+                let pctColor = percentageColor(for: summary.percentRemaining, isStale: summary.isStale, isDark: isDark)
                 drawCentered(
                     col.pctText,
                     font: pctFont,
@@ -241,7 +240,10 @@ enum MenuBarGraphicRenderer {
         let spendWidth = spendText.map { ceil(measure($0, font: spendFont).width) } ?? 0
         let spendExtra: CGFloat = spendText == nil ? 0 : dividerBlock + spendWidth
         let count = max(entries.count, 1)
-        let ringsWidth = CGFloat(count) * ringDiameter + CGFloat(count - 1) * gap
+        let markerFont = NSFont.systemFont(ofSize: 11, weight: .bold)
+        let markerWidth = ceil(measure("*", font: markerFont).width)
+        let markersWidth = CGFloat(entries.filter { $0.summary.hasMixedFreshness }.count) * markerWidth
+        let ringsWidth = CGFloat(count) * ringDiameter + CGFloat(count - 1) * gap + markersWidth
         let totalWidth = ceil(padX * 2 + ringsWidth + spendExtra)
 
         return makeImage(size: NSSize(width: totalWidth, height: barHeight), fallbackDark: fallbackDark) { isDark in
@@ -262,12 +264,13 @@ enum MenuBarGraphicRenderer {
             for (idx, entry) in entries.enumerated() {
                 if idx > 0 { x += gap }
                 let rect = NSRect(x: x, y: (barHeight - ringDiameter) / 2, width: ringDiameter, height: ringDiameter)
-                let staleAlpha: CGFloat = entry.isStale ? 0.5 : 1.0
+                let summary = entry.summary
+                let staleAlpha: CGFloat = summary.isStale ? 0.5 : 1.0
                 let lineWidth: CGFloat = 2.0
 
                 drawRingTrack(ctx: ctx, rect: rect, lineWidth: lineWidth, color: primaryInk(isDark: isDark, alpha: isDark ? 0.18 : 0.16))
 
-                if let pct = entry.percentRemaining {
+                if let pct = summary.percentRemaining {
                     let remaining = min(max(pct / 100.0, 0.001), 1.0)
                     let fractionUsed = 1.0 - remaining
                     let arcColor = ringHealthColor(fractionUsed: fractionUsed, isDark: isDark).withAlphaComponent(staleAlpha)
@@ -285,9 +288,9 @@ enum MenuBarGraphicRenderer {
                     ctx.restoreGState()
                 }
 
-                let glyphColor = primaryInk(isDark: isDark, alpha: staleAlpha * (entry.percentRemaining == nil ? 0.55 : 0.94))
+                let glyphColor = primaryInk(isDark: isDark, alpha: staleAlpha * (summary.percentRemaining == nil ? 0.55 : 0.94))
                 drawProviderGlyph(
-                    providerID: entry.providerID,
+                    providerID: summary.providerID,
                     displayName: entry.displayName,
                     forRing: true,
                     pointSize: 8.2,
@@ -297,6 +300,10 @@ enum MenuBarGraphicRenderer {
                 )
 
                 x += ringDiameter
+                if summary.hasMixedFreshness {
+                    drawCenteredVertically("*", font: markerFont, color: primaryInk(isDark: isDark), x: x)
+                    x += markerWidth
+                }
             }
             if let spendText {
                 drawDividerAndSpend(spendText, font: spendFont, isDark: isDark, startX: x)
@@ -435,10 +442,6 @@ enum MenuBarGraphicRenderer {
         var attrs: [NSAttributedString.Key: Any] = [.font: font]
         if kerning != 0 { attrs[.kern] = kerning }
         return (text as NSString).size(withAttributes: attrs)
-    }
-
-    private static func percentString(_ value: Double?) -> String {
-        value.map { "\(Int($0.rounded()))%" } ?? "—"
     }
 
     // MARK: - Tidegauge Palette

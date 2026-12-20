@@ -143,10 +143,11 @@ struct AccountsPane: View {
     var model: AppModel
     @Binding var adding: Bool
     @State private var saved: [AccountDescriptor] = []
-    @State private var detected: [(id: String, name: String, accounts: Int)] = []
+    @State private var detected: [(id: String, accountIDs: [String])] = []
     @State private var selection: String?
+    @State private var focusedAccountID: String?
     @State private var errorText: String?
-    @State private var confirmingRemoval = false
+    @State private var removalTarget: AccountItem?
     /// Row whose label field should take focus (context menu → Rename).
     @State private var renameRequest: String?
 
@@ -165,9 +166,9 @@ struct AccountsPane: View {
         out += model.profiles.map {
             AccountItem(id: "profile:\($0.id)", providerID: $0.providerID, title: $0.label, kind: .profile($0))
         }
-        out += detected.filter { $0.accounts > 0 }.map {
+        out += detected.filter { !$0.accountIDs.isEmpty }.map {
             AccountItem(id: "local:\($0.id)", providerID: $0.id, title: L("Signed-in CLI", "Pålogget CLI"),
-                        kind: .detected(accounts: $0.accounts))
+                        kind: .detected(accountIDs: $0.accountIDs))
         }
         out += model.hiddenProviderIDs.sorted().map {
             AccountItem(id: "hidden:\($0)", providerID: $0, title: L("Hidden", "Skjult"), kind: .hidden)
@@ -216,20 +217,19 @@ struct AccountsPane: View {
 
     private var selected: AccountItem? { items.first { $0.id == selection } }
 
-    private func snapshot(for item: AccountItem) -> UsageSnapshot? {
-        switch item.kind {
-        case .subscription(let connection): model.snapshots.first { $0.account.id == connection.accountID }
-        case .saved(let account): model.snapshots.first { $0.account.id == account.id }
-        default: model.snapshots.first { $0.providerID == item.providerID && $0.account.label == item.title }
-        }
-    }
-
     var body: some View {
         let sidebarShape = RoundedRectangle(cornerRadius: Tokens.moduleRadius, style: .continuous)
         let isDark = colorScheme == .dark
         HStack(alignment: .top, spacing: 16) {
             VStack(spacing: 0) {
                 List(selection: $selection) {
+                    if !model.snapshots.isEmpty {
+                        Label(L("Account health", "Kontostatus"), systemImage: "heart.text.square")
+                            .font(.system(size: 13, weight: .medium))
+                            .badge(model.snapshots.filter { $0.healthIssue != nil }.count)
+                            .tag(AppModel.healthSelection)
+                            .padding(.vertical, 4)
+                    }
                     ForEach(Self.sections, id: \.self) { section in
                         let rows = rows(in: section)
                         if !rows.isEmpty {
@@ -239,7 +239,7 @@ struct AccountsPane: View {
                                         providerID: item.providerID,
                                         name: model.providerName(item.providerID),
                                         title: item.title,
-                                        snapshot: snapshot(for: item),
+                                        snapshot: item.snapshot(in: model, preferredID: focusedAccountID),
                                         isExperimental: model.isExperimentalProvider(item.providerID))
                                         .tag(item.id)
                                         .contextMenu { rowMenu(item, in: rows) }
@@ -264,12 +264,12 @@ struct AccountsPane: View {
                     .buttonStyle(TidegaugeCircleButtonStyle(size: 26))
                     .disabled(model.isDemo)
                     .help(L("Add Account", "Legg til konto"))
-                    Button { confirmingRemoval = true } label: {
+                    Button { removalTarget = selected } label: {
                         Image(systemName: "minus")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .buttonStyle(TidegaugeCircleButtonStyle(size: 26))
-                    .disabled(selected?.isRemovable != true)
+                    .disabled(model.isDemo || selected?.isRemovable != true)
                     .help(selected?.hidesInsteadOfRemoving == true
                           ? L("Hide Provider", "Skjul leverandør") : L("Remove Account", "Fjern konto"))
                     Spacer()
@@ -293,9 +293,14 @@ struct AccountsPane: View {
             .frame(width: 248)
 
             Group {
-                if let selected {
+                if selection == AppModel.healthSelection {
+                    AccountHealthView(model: model, items: items) { itemID, accountID in
+                        focusedAccountID = accountID
+                        selection = itemID
+                    }
+                } else if let selected {
                     AccountDetail(model: model, item: selected, renameRequest: $renameRequest,
-                                  onChange: reloadSoon)
+                                  onChange: reloadSoon, focusedAccountID: focusedAccountID)
                         .id(selected.id)
                 } else {
                     ContentUnavailableView {
@@ -318,39 +323,51 @@ struct AccountsPane: View {
                 Text(errorText).font(.caption).foregroundStyle(.red).padding(8)
             }
         }
-        .task { await reload() }
+        .onChange(of: model.requestedAccountID, initial: true) { _, id in
+            guard let id else { return }
+            if id == AppModel.healthSelection {
+                selection = id
+            } else if let item = items.first(where: { $0.orderKey == id }) {
+                selection = item.id
+            }
+            model.requestedAccountID = nil
+        }
+        .task(id: Set(model.snapshots.map(\.account.id))) { await reload() }
         .sheet(isPresented: $adding, onDismiss: reloadSoon) {
             AddAccountSheet(model: model) { adding = false }
         }
-        .alert(removalTitle, isPresented: $confirmingRemoval) {
+        .alert(removalTitle, isPresented: Binding(
+            get: { removalTarget != nil },
+            set: { if !$0 { removalTarget = nil } }
+        ), presenting: removalTarget) { target in
             Button(L("Cancel", "Avbryt"), role: .cancel) {}
-            if selected?.hidesInsteadOfRemoving == true {
-                Button(L("Hide", "Skjul"), action: remove)
+            if target.hidesInsteadOfRemoving {
+                Button(L("Hide", "Skjul")) { remove(target) }
             } else {
-                Button(L("Remove", "Fjern"), role: .destructive, action: remove)
+                Button(L("Remove", "Fjern"), role: .destructive) { remove(target) }
             }
-        } message: {
-            if let selected, selected.hidesInsteadOfRemoving {
-                let name = model.providerName(selected.providerID)
+        } message: { target in
+            if target.hidesInsteadOfRemoving {
+                let name = model.providerName(target.providerID)
                 Text(L("OpenQuota stops checking \(name) and hides it. Your \(name) sign-in is not changed. Show it again from Hidden in this list.",
                        "OpenQuota slutter å sjekke \(name) og skjuler den. Påloggingen i \(name) endres ikke. Vis den igjen fra Skjult i denne listen."))
             } else {
-                Text(selected?.removalMessage ?? "")
+                Text(target.removalMessage)
             }
         }
     }
 
     private var removalTitle: String {
-        guard let selected else { return "" }
-        if selected.hidesInsteadOfRemoving {
-            let name = model.providerName(selected.providerID)
+        guard let target = removalTarget else { return "" }
+        if target.hidesInsteadOfRemoving {
+            let name = model.providerName(target.providerID)
             return L("Hide \(name)?", "Skjule \(name)?")
         }
-        return L("Remove “\(selected.title)”?", "Fjerne «\(selected.title)»?")
+        return L("Remove “\(target.title)”?", "Fjerne «\(target.title)»?")
     }
 
-    private func remove() {
-        guard let item = selected else { return }
+    private func remove(_ target: AccountItem) {
+        guard let item = items.first(where: { $0.id == target.id }), item.isRemovable else { return }
         do {
             switch item.kind {
             case .subscription(let connection): try model.removeSubscriptionConnection(connection)
@@ -360,7 +377,7 @@ struct AccountsPane: View {
             case .hidden: return
             }
             errorText = nil
-            selection = nil
+            if selection == target.id { selection = nil }
             reloadSoon()
         } catch {
             errorText = (error as? ProviderError)?.userMessage ?? L("The account could not be removed.", "Kontoen kunne ikke fjernes.")
@@ -371,10 +388,18 @@ struct AccountsPane: View {
 
     private func reload() async {
         guard !model.isDemo else { return }
-        do { saved = try await model.savedAccounts() }
-        catch { errorText = (error as? ProviderError)?.userMessage ?? error.localizedDescription }
-        detected = await model.detectedLocalProviders()
-        if selected == nil { selection = items.first?.id }
+        do {
+            let accounts = try await model.savedAccounts()
+            guard !Task.isCancelled else { return }
+            saved = accounts
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorText = (error as? ProviderError)?.userMessage ?? error.localizedDescription
+        }
+        let local = await model.detectedLocalProviders()
+        guard !Task.isCancelled else { return }
+        detected = local
+        if selected == nil, selection != AppModel.healthSelection { selection = items.first?.id }
     }
 }
 
@@ -384,7 +409,7 @@ struct AccountItem: Identifiable {
         case subscription(SubscriptionConnection)
         case saved(AccountDescriptor)
         case profile(LocalAccountProfile)
-        case detected(accounts: Int)
+        case detected(accountIDs: [String])
         case hidden
     }
 
@@ -392,6 +417,24 @@ struct AccountItem: Identifiable {
     var providerID: String
     var title: String
     var kind: Kind
+
+    /// A local profile or CLI can report multiple accounts with identical labels.
+    @MainActor func matches(_ snapshot: UsageSnapshot, in model: AppModel) -> Bool {
+        guard providerID == snapshot.providerID else { return false }
+        let id = snapshot.account.id
+        switch kind {
+        case .subscription, .saved: return orderKey == id
+        case .profile: return model.profileKeyByAccountID[id] == orderKey
+        case .detected(let ids): return ids.contains(id) && model.profileKeyByAccountID[id] == nil
+        case .hidden: return false
+        }
+    }
+
+    @MainActor func snapshot(in model: AppModel, preferredID: String?) -> UsageSnapshot? {
+        let candidates = model.snapshots.filter { matches($0, in: model) }
+        return candidates.first { $0.account.id == preferredID }
+            ?? candidates.first { $0.healthIssue != nil } ?? candidates.first
+    }
 
     static var sectionTitles: [String] {
         [L("Subscriptions", "Abonnementer"), L("API Keys & Sessions", "API-nøkler og økter"),
@@ -487,7 +530,7 @@ struct AccountListRow: View {
                 }
             }
             Spacer(minLength: 4)
-            if snapshot?.errorMessage != nil {
+            if snapshot?.healthIssue != nil {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
@@ -529,22 +572,60 @@ struct ExperimentalBadge: View {
     }
 }
 
+struct SubscriptionRetryButton: View {
+    var model: AppModel
+    var connection: SubscriptionConnection
+    var refresh = false
+
+    private var retryDate: Date? {
+        var retry = model.refreshSchedule?.manual[connection.accountID]
+        if connection.kind == .claudeStatusLine, connection.cliUsageCheck == true,
+           let snapshot = model.snapshots.first(where: { $0.account.id == connection.accountID }),
+           let date = snapshot.errorMessage == nil ? snapshot.lastSuccessfulAt : snapshot.lastAttemptedAt {
+            retry = max(retry ?? .distantPast, date.addingTimeInterval(ClaudeCLIUsageCheck.manualFloor))
+        }
+        return retry
+    }
+
+    var body: some View {
+        if let available = retryDate, available > Date() {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                button(wait: max(0, Int(ceil(available.timeIntervalSince(context.date)))))
+            }
+        } else {
+            button(wait: 0)
+        }
+    }
+
+    private func button(wait: Int) -> some View {
+        let busy = model.retryingAccounts.contains(connection.accountID)
+        let title = refresh ? L("Refresh", "Oppdater") : L("Retry", "Prøv igjen")
+        let retry = wait > 0 ? L("Retry in \(wait)s", "Prøv om \(wait) s") : title
+        return Button { model.retry(connection) } label: {
+            Label(busy ? L("Checking…", "Sjekker…") : retry, systemImage: "arrow.clockwise")
+        }
+        .disabled(model.isDemo || model.signingIn(connection.id) || busy || wait > 0)
+        .help(connection.kind == .claudeStatusLine && connection.cliUsageCheck == true
+              ? L("Check this profile only. A CLI check counts toward your subscription.",
+                  "Sjekk bare denne profilen. En CLI-sjekk teller mot abonnementet.")
+              : L("Refresh this account only", "Oppdater bare denne kontoen"))
+    }
+}
+
 struct AccountDetail: View {
     var model: AppModel
     var item: AccountItem
     @Binding var renameRequest: String?
     var onChange: () -> Void
+    var focusedAccountID: String? = nil
     @State private var label = ""
     @FocusState private var labelFocused: Bool
     @State private var errorText: String?
     @State private var replacingAccount: AccountDescriptor?
+    @State private var copiedCommand = false
 
     private var snapshot: UsageSnapshot? {
-        switch item.kind {
-        case .subscription(let connection): model.snapshots.first { $0.account.id == connection.accountID }
-        case .saved(let account): model.snapshots.first { $0.account.id == account.id }
-        default: model.snapshots.first { $0.providerID == item.providerID && $0.account.label == item.title }
-        }
+        item.snapshot(in: model, preferredID: focusedAccountID)
     }
 
     private var isExperimental: Bool {
@@ -553,7 +634,7 @@ struct AccountDetail: View {
 
     private var localRecoveryNote: String? {
         let name = model.providerName(item.providerID)
-        let rejected = snapshot?.errorMessage == ProviderError.unauthorized.userMessage
+        let rejected = snapshot?.recoveryAction == .signIn || snapshot?.errorMessage == ProviderError.unauthorized.userMessage
         switch item.kind {
         case .profile(let profile):
             let expandedPath = (profile.credentialPath as NSString).expandingTildeInPath
@@ -587,6 +668,7 @@ struct AccountDetail: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var heroTint: Color? {
+        if snapshot?.healthIssue != nil { return .orange }
         guard let worst = snapshot?.windows.compactMap(\.fractionUsed).max() else { return nil }
         return Tokens.healthColor(fractionUsed: worst, colorScheme: colorScheme)
     }
@@ -669,9 +751,10 @@ struct AccountDetail: View {
                     SameAccountWarning(labels: same.map { $0.account.label ?? L("Default", "Standard") })
                 }
             }
-            if let snapshot, !snapshot.windows.isEmpty || snapshot.errorMessage != nil
+            if let snapshot, !snapshot.windows.isEmpty || snapshot.healthIssue != nil
                 || (["openrouter", "opencode-console"].contains(snapshot.providerID) && snapshot.creditsRemaining != nil) {
-                Section(L("Usage", "Bruk")) {
+                Section(snapshot.isStale && snapshot.lastSuccessfulAt != nil
+                        ? L("Usage · Saved reading", "Bruk · Lagret måling") : L("Usage", "Bruk")) {
                     ForEach(snapshot.windows) { window in
                         if snapshot.providerID == "openrouter", window.kind == .credits {
                             OpenRouterKeyUsage(window: window, totalSpend: snapshot.openRouter?.totalSpend)
@@ -688,7 +771,11 @@ struct AccountDetail: View {
                                    detail: nil)
                     }
                     if let error = snapshot.errorMessage {
-                        Text(providerError(error, providerID: snapshot.providerID)).foregroundStyle(.orange)
+                        if case .subscription(let connection) = item.kind {
+                            recovery(connection, snapshot: snapshot, error: error)
+                        } else {
+                            Text(providerError(error, providerID: snapshot.providerID)).foregroundStyle(.orange)
+                        }
                     }
                 }
             }
@@ -704,20 +791,20 @@ struct AccountDetail: View {
                         LabeledContent(L("Last successful reading", "Siste vellykkede måling")) {
                             Text(timestamp(successfulAt))
                         }
-                        if snapshot.isStale {
-                            Text(L("Saved reading", "Lagret måling"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
                     } else {
                         LabeledContent(L("Last successful reading", "Siste vellykkede måling")) {
                             Text(L("No successful reading yet", "Ingen vellykket måling ennå"))
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    if snapshot.errorMessage != nil, let attemptedAt = snapshot.lastAttemptedAt {
+                    if snapshot.healthIssue != nil, let attemptedAt = snapshot.lastAttemptedAt {
                         LabeledContent(L("Last attempt", "Siste forsøk")) {
                             Text(timestamp(attemptedAt))
+                        }
+                    }
+                    if let next = model.automaticRetry(for: snapshot) {
+                        LabeledContent(L("Next automatic retry (approx.)", "Neste automatiske forsøk (ca.)")) {
+                            Text(timestamp(next))
                         }
                     }
                 }
@@ -733,8 +820,23 @@ struct AccountDetail: View {
             if let recovery = localRecoveryNote {
                 Section(L("Sign-in", "Pålogging")) {
                     Text(recovery).foregroundStyle(.secondary)
-                    Button(L("Refresh", "Oppdater")) { model.refreshNow() }
-                        .disabled(model.refreshing || model.isDemo)
+                    if let key = item.orderKey {
+                        let busy = model.retryingAccounts.contains(key)
+                        Button(busy ? L("Checking…", "Sjekker…") : L("Refresh", "Oppdater")) {
+                            let id = snapshot?.account.id
+                            Task {
+                                do {
+                                    try await model.retryLocal(providerID: item.providerID, key: key, accountID: id)
+                                    errorText = nil
+                                    onChange()
+                                } catch {
+                                    errorText = (error as? ProviderError)?.userMessage
+                                        ?? L("Could not check the local sign-in.", "Kunne ikke sjekke den lokale påloggingen.")
+                                }
+                            }
+                        }
+                        .disabled(busy || model.isDemo)
+                    }
                 }
             }
             if case .saved(let account) = item.kind, account.account.providerID != "opencode-console" {
@@ -748,25 +850,22 @@ struct AccountDetail: View {
             if case .subscription(let connection) = item.kind {
                 switch connection.kind {
                 case .codexAppServer:
-                    Section(L("Codex sign-in", "Codex-pålogging")) {
-                        if let status = model.codexLoginStatus {
-                            Text(status).foregroundStyle(model.codexLoginBusy ? Color.secondary : .orange)
-                        }
-                        if model.codexLoginBusy {
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Spacer()
-                                Button(L("Cancel", "Avbryt")) { model.cancelCodexLogin() }
+                    let status = model.codexStatus(for: connection.id)
+                    let busy = model.signingIn(connection.id)
+                    if snapshot?.errorMessage == nil || status != nil {
+                        Section(L("Codex sign-in", "Codex-pålogging")) {
+                            if let status {
+                                Text(status).foregroundStyle(busy ? Color.secondary : .orange)
                             }
-                        } else {
-                            Button(L("Reconnect with ChatGPT…", "Koble til ChatGPT på nytt…")) {
-                                model.startCodexLogin(
-                                    label: connection.label,
-                                    executablePath: nil,
-                                    existingConnection: connection,
-                                    openAuthURL: { url in NSWorkspace.shared.open(url) })
+                            if busy {
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Spacer()
+                                    Button(L("Cancel", "Avbryt")) { model.cancelCodexLogin(for: connection.id) }
+                                }
+                            } else if snapshot?.errorMessage == nil {
+                                reconnectButton(connection)
                             }
-                            .disabled(model.isDemo)
                         }
                     }
                 case .claudeStatusLine:
@@ -791,8 +890,9 @@ struct AccountDetail: View {
                             "Kjører Claude CLI med påloggingen i denne mappen hvert 30. minutt og når du trykker Oppdater, slik at kortet holdes oppdatert selv om du ikke bruker påloggingen i terminalen. Hver sjekk sender én liten forespørsel som teller mot abonnementet. For kontoen i Claude Desktop: logg den inn i en egen mappe og koble til den."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Button(L("Refresh", "Oppdater")) { model.refreshNow() }
-                            .disabled(model.refreshing || model.isDemo)
+                        if snapshot?.errorMessage == nil {
+                            SubscriptionRetryButton(model: model, connection: connection, refresh: true)
+                        }
                     }
                 case .antigravityStatusLine:
                     Section("Antigravity") {
@@ -817,8 +917,9 @@ struct AccountDetail: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
-                            Button(L("Refresh", "Oppdater")) { model.refreshNow() }
-                                .disabled(model.refreshing || model.isDemo)
+                            if snapshot?.errorMessage == nil {
+                                SubscriptionRetryButton(model: model, connection: connection, refresh: true)
+                            }
                             Button(L("Open agy in Terminal", "Åpne agy i Terminal")) {
                                 model.openAntigravityTerminal(for: connection)
                             }
@@ -881,28 +982,126 @@ struct AccountDetail: View {
         }
     }
 
-    private var source: String {
-        if let credentialSource = snapshot?.credentialSource {
-            return model.credentialSourceName(credentialSource)
+    private func recovery(_ connection: SubscriptionConnection, snapshot: UsageSnapshot, error: String) -> some View {
+        let action = snapshot.recoveryAction ?? .retry
+        let showCommand = connection.kind == .claudeStatusLine
+            && (action == .signIn || action == .awaitReading || (action == .retry && connection.cliUsageCheck != true))
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(providerError(error, providerID: item.providerID), systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            if showCommand {
+                Text(action == .signIn
+                     ? L("Open this profile in Terminal, use /login if prompted, then retry.",
+                         "Åpne profilen i Terminal, bruk /login om du blir bedt om det, og prøv igjen.")
+                     : L("Use this profile in Terminal to generate a new reading.",
+                         "Bruk denne profilen i Terminal for å få en ny måling."))
+                    .foregroundStyle(.secondary)
+                Text(ClaudeProfileStatus.signInCommand(configDirectory: connection.directory))
+                    .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if action == .checkCLI, connection.kind != .codexAppServer {
+                Text(L("Check that the CLI is installed and runs in Terminal, then retry.",
+                       "Sjekk at CLI-en er installert og kan kjøres i Terminal. Prøv så igjen."))
+                    .foregroundStyle(.secondary)
+            } else if action == .rateLimited {
+                Text(L("Wait for the provider’s limit to reset. OpenQuota will retry automatically.",
+                       "Vent til leverandøren nullstiller grensen. OpenQuota prøver igjen automatisk."))
+                    .foregroundStyle(.secondary)
+            }
+            if connection.kind == .claudeStatusLine, connection.cliUsageCheck == true {
+                Text(L("A CLI check counts toward this subscription. Allow a minute between checks.",
+                       "En CLI-sjekk teller mot abonnementet. Vent ett minutt mellom sjekkene."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { recoveryButtons(connection, action: action, showCommand: showCommand) }
+                VStack(alignment: .leading) { recoveryButtons(connection, action: action, showCommand: showCommand) }
+            }
         }
-        return switch item.kind {
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func recoveryButtons(
+        _ connection: SubscriptionConnection, action: RecoveryAction, showCommand: Bool
+    ) -> some View {
+        SubscriptionRetryButton(model: model, connection: connection)
+        if showCommand {
+            Button {
+                NSPasteboard.general.clearContents()
+                copiedCommand = NSPasteboard.general.setString(
+                    ClaudeProfileStatus.signInCommand(configDirectory: connection.directory), forType: .string)
+            } label: {
+                Label(copiedCommand ? L("Copied", "Kopiert") : L("Copy command", "Kopier kommando"),
+                      systemImage: copiedCommand ? "checkmark" : "doc.on.doc")
+            }
+        } else if connection.kind == .codexAppServer {
+            if action == .signIn {
+                reconnectButton(connection)
+            } else if action == .checkCLI {
+                Button(L("Choose Codex CLI…", "Velg Codex CLI…")) {
+                    chooseCodexExecutable(connection)
+                }
+                .disabled(model.isDemo || model.signingIn(connection.id) || model.retryingAccounts.contains(connection.accountID))
+            }
+        }
+    }
+
+    private func chooseCodexExecutable(_ connection: SubscriptionConnection) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.message = L("Choose the Codex executable for this account. OpenQuota will run it to retry.",
+                          "Velg Codex-programfilen for denne kontoen. OpenQuota kjører den for å prøve igjen.")
+        guard panel.runModal() == .OK, let url = panel.url,
+              model.subscriptionConnections.contains(connection), !model.isDemo else { return }
+        do {
+            try model.subscriptionStore.setCodexExecutable(url, for: connection)
+            errorText = nil
+            model.retry(connection)
+        } catch {
+            errorText = L("Could not save the executable. Choose a runnable Codex CLI file.",
+                          "Kunne ikke lagre programfilen. Velg en kjørbar Codex CLI-fil.")
+        }
+    }
+
+    private func reconnectButton(_ connection: SubscriptionConnection) -> some View {
+        Button(L("Reconnect with ChatGPT…", "Koble til ChatGPT på nytt…")) {
+            model.startCodexLogin(
+                label: connection.label,
+                executablePath: nil,
+                existingConnection: connection,
+                openAuthURL: { url in NSWorkspace.shared.open(url) })
+        }
+        .disabled(model.isDemo || model.codexLoginBusy || model.retryingAccounts.contains(connection.accountID))
+    }
+
+    private var source: String {
+        switch item.kind {
         case .subscription(let connection):
-            switch connection.kind {
-            case .claudeStatusLine: L("Claude Code status line", "Claude Code-statuslinje")
+            return switch connection.kind {
+            case .claudeStatusLine:
+                connection.cliUsageCheck == true
+                    ? L("Claude Code status line and CLI", "Claude Code-statuslinje og CLI")
+                    : L("Claude Code status line", "Claude Code-statuslinje")
             case .codexAppServer: L("Codex sign-in", "Codex-pålogging")
             case .antigravityStatusLine: L("Antigravity CLI status line", "Antigravity CLI-statuslinje")
             }
         case .saved(let account):
-            account.account.providerID == "cursor"
+            if let credentialSource = snapshot?.credentialSource {
+                return model.credentialSourceName(credentialSource)
+            }
+            return account.account.providerID == "cursor"
                 ? L("Session token in Keychain", "Øktnøkkel i nøkkelringen")
                 : account.account.providerID == "opencode-console"
                 ? L("Sign-in session in Keychain", "Påloggingsøkt i nøkkelringen")
                 : account.account.providerID == "mistral"
                     ? L("Session cookie in Keychain", "Øktcookie i nøkkelringen")
                     : L("API key in Keychain", "API-nøkkel i nøkkelringen")
-        case .profile: L("Local provider file", "Lokal leverandørfil")
-        case .detected: L("Detected local credential", "Funnet lokal pålogging")
-        case .hidden: L("Hidden by you", "Skjult av deg")
+        case .profile: return L("Local provider file", "Lokal leverandørfil")
+        case .detected: return L("Detected local credential", "Funnet lokal pålogging")
+        case .hidden: return L("Hidden by you", "Skjult av deg")
         }
     }
 
@@ -1626,7 +1825,8 @@ struct GeneralPane: View {
             if onMoveUp != nil || onMoveDown != nil {
                 reorderControls(canMoveUp: canMoveUp, canMoveDown: canMoveDown, onMoveUp: onMoveUp, onMoveDown: onMoveDown)
             }
-            selectionReadingBadge(percentRemaining: previewItem?.percentRemaining, isStale: previewItem?.isStale == true)
+            selectionReadingBadge(percentRemaining: previewItem?.percentRemaining, isStale: previewItem?.isStale == true,
+                                  mixed: previewItem?.hasMixedFreshness == true)
         }
         .padding(.vertical, 6)
     }
@@ -1719,19 +1919,21 @@ struct GeneralPane: View {
         .padding(.vertical, 6)
     }
 
-    @ViewBuilder private func selectionReadingBadge(percentRemaining: Double?, isStale: Bool) -> some View {
+    @ViewBuilder private func selectionReadingBadge(percentRemaining: Double?, isStale: Bool, mixed: Bool = false) -> some View {
         if let pct = percentRemaining {
             let fractionUsed = min(max(1 - pct / 100, 0), 1)
             HStack(spacing: 5) {
                 Ring(fractionUsed: fractionUsed, lineWidth: 2)
                     .frame(width: 12, height: 12)
-                Text("\(Int(pct.rounded()))%")
+                Text("\(Int(pct.rounded()))%" + (mixed ? "*" : ""))
                     .font(.system(size: 11.5, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Tokens.healthColor(fractionUsed: fractionUsed, colorScheme: colorScheme))
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(width: 42, alignment: .trailing)
             }
             .opacity(isStale ? 0.65 : 1)
+            .help(mixed ? L("Includes saved and current readings", "Inkluderer lagrede og ferske målinger")
+                        : isStale ? L("Saved reading", "Lagret måling") : L("Current reading", "Fersk måling"))
         } else {
             Text(L("No %", "Ingen %"))
                 .font(.system(size: 11))

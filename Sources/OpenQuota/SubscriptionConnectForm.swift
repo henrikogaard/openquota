@@ -44,7 +44,7 @@ struct SubscriptionConnectForm: View {
                 })
         }
         .onDisappear { model.cancelCodexLogin() }
-        .onChange(of: model.codexLoginStatus) { _, status in
+        .onChange(of: model.codexStatus(for: nil)) { _, status in
             if status == AppModel.codexConnectedStatus { onConnected() }
         }
     }
@@ -74,7 +74,7 @@ struct SubscriptionConnectForm: View {
                     "Logg inn via Codex i nettleseren. Hver konto får sin egen private Codex-mappe."))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let status = model.codexLoginStatus {
+            if let status = model.codexStatus(for: nil), status != AppModel.codexConnectedStatus {
                 NoticeCallout(
                     icon: model.codexLoginBusy ? "info.circle" : "exclamationmark.triangle.fill",
                     text: status,
@@ -82,7 +82,7 @@ struct SubscriptionConnectForm: View {
                     selectable: true
                 )
             }
-            if model.codexLoginBusy {
+            if model.signingIn(nil) {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text(L("Waiting for sign-in…", "Venter på pålogging…"))

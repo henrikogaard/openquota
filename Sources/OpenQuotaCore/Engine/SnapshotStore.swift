@@ -59,14 +59,17 @@ public actor SnapshotStore {
         _ = finishRefresh(accountID: accountID, result: result, generation: nil)
     }
 
+    func isCurrent(accountID: String, generation: UInt64) -> Bool {
+        generations[accountID] == generation && refreshing.contains(accountID)
+    }
+
     public func finishRefresh(
         accountID: String,
         result: Result<UsageSnapshot, ProviderError>,
         generation: UInt64?
     ) -> Bool {
         if let generation {
-            guard generations[accountID] == generation,
-                  refreshing.contains(accountID) else { return false }
+            guard isCurrent(accountID: accountID, generation: generation) else { return false }
         }
         refreshing.remove(accountID)
         generations.removeValue(forKey: accountID)
@@ -102,6 +105,7 @@ public actor SnapshotStore {
                     errorMessage: error.userMessage
                 )
             }
+            snapshots[accountID]?.recoveryAction = error.recoveryAction
         }
         snapshots[accountID]?.lastAttemptedAt = Date()
         return true

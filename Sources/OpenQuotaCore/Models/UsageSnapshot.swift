@@ -58,8 +58,16 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     public var isStale: Bool
     /// Short, user-readable error when the last refresh failed.
     public var errorMessage: String?
+    public var recoveryAction: RecoveryAction?
     public var lastAttemptedAt: Date?
     public var credentialSource: CredentialSource?
+
+    /// A partial balance or key reading can need attention even when
+    /// another endpoint returned current numbers.
+    public var healthIssue: String? {
+        errorMessage ?? openRouter?.balanceIssue?.message(balance: true)
+            ?? openRouter?.keyIssue?.message(balance: false)
+    }
 
     /// Empty first-failure/waiting snapshots are not successful readings.
     public var lastSuccessfulAt: Date? {

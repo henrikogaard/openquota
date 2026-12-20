@@ -201,6 +201,36 @@ OpenQuota stops checking it and drops it from the menu. Its sign-in is not
 changed. Hidden providers are listed under **Hidden**; select one and press
 **Show Again** to bring it back.
 
+## Recover a missing reading
+
+Open **Accounts → Account health** or click the warning count in the
+popover or Overview. Failed checks appear first, with the last successful
+reading, the reason for the failure and the next estimated automatic retry.
+Sleep and ongoing checks can move the estimate. **Retry** on a subscription
+card checks only that connection. **Account details** opens the matching
+row, even when several accounts share a label.
+
+- **Codex** asks its app-server to refresh the session once when the provider
+  requires OpenAI sign-in and reports an empty account. If the account stays
+  empty, use **Reconnect with ChatGPT…** for that row. If the CLI is missing
+  or incompatible, **Choose Codex CLI…** selects a replacement executable
+  for that connection and retries in the same private Codex home.
+- **Claude Code** keeps usable limits even when the CLI exits with an error.
+  For a rejected sign-in, use **Copy command** to open the profile in
+  Terminal. It clears inherited Claude and Anthropic overrides for that
+  command alone. Run `/login` if prompted. An enabled CLI check can use
+  quota. A failed check has a one-minute manual cooldown and a 30-minute
+  automatic interval, restored from saved readings on relaunch. With CLI
+  checks off, use Claude Code to get a new reading.
+- **Rate limits** can clear on their own. Let the automatic retry run.
+  Temporary failures also allow a manual retry once any cooldown expires.
+- **Incomplete logs** concerns local usage history across all dates. Choose
+  **Review** to see the file counts in Usage. **Recheck logs** retries damaged
+  files after a repair, including files whose size and modification time
+  have stayed the same. Usage reports how many files recovered, remain
+  unreadable or exceed the size limit. The button is disabled when only
+  oversized files remain. Source logs stay untouched.
+
 ## Replace or remove
 
 - **Saved key/session:** select it and use **Replace Credential…**. The ID and
@@ -213,6 +243,7 @@ changed. Hidden providers are listed under **Hidden**; select one and press
 - **Local CLI:** sign in again through the CLI, then refresh.
 - **Legacy Claude/Codex file profile:** remove it and use the explicit connection.
 
-Use **−** to remove a removable entry. This does not cancel a subscription or
+Use **−** to remove a removable entry. Confirmation applies to the named
+entry even if a different row opens in the meantime. This does not cancel a subscription or
 revoke credentials at the provider. Provider-owned files stay in place;
 OpenQuota-owned saved keys are removed from its Keychain storage.
