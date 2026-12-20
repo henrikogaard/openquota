@@ -4,6 +4,25 @@ import Foundation
 /// attempt timestamp and the existing failure backoff.
 struct RefreshDeferred: Error {}
 
+/// The next scheduled pass can move as fetches finish or the Mac sleeps.
+/// Round provider cooldowns up to a pass, rather than promising an exact timer.
+public struct RefreshSchedule: Equatable, Sendable {
+    var nextPass: Date?
+    var interval: TimeInterval
+    var automatic: [String: Date]
+    public internal(set) var manual: [String: Date]
+
+    public func nextRetry(for snapshot: UsageSnapshot, connection: SubscriptionConnection?) -> Date? {
+        guard snapshot.healthIssue != nil, let nextPass, interval > 0 else { return nil }
+        var eligible = automatic[snapshot.account.id] ?? nextPass
+        if connection?.kind == .claudeStatusLine, connection?.cliUsageCheck == true,
+           let last = snapshot.lastAttemptedAt {
+            eligible = max(eligible, last.addingTimeInterval(ClaudeCLIUsageCheck.minimumInterval))
+        }
+        return nextPass.addingTimeInterval(max(0, ceil(eligible.timeIntervalSince(nextPass) / interval)) * interval)
+    }
+}
+
 /// Drives the fixed-cadence refresh loop: one pass over all providers'
 /// accounts in parallel, then wait `interval`. One timer, one task group —
 /// the only scheduled work in the app.
@@ -34,6 +53,10 @@ public actor RefreshScheduler {
     private var failures: [String: FailureState] = [:]
     private var lastKnownAccountIDsByProvider: [String: Set<String>] = [:]
     private var inFlightAccountIDs: Set<String> = []
+    private var completionWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var activeFetches = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var nextPass: Date?
     private var isRefreshingAll = false
     private var task: Task<Void, Never>?
 
@@ -48,7 +71,10 @@ public actor RefreshScheduler {
         guard task == nil else { return }
         task = Task { [self] in
             while !Task.isCancelled {
+                self.nextPass = nil
                 await self.refreshAll()
+                guard !Task.isCancelled else { return }
+                self.nextPass = Date().addingTimeInterval(self.config.interval)
                 try? await Task.sleep(for: .seconds(self.config.interval))
             }
         }
@@ -57,6 +83,13 @@ public actor RefreshScheduler {
     public func stop() {
         task?.cancel()
         task = nil
+        nextPass = nil
+    }
+
+    public var schedule: RefreshSchedule {
+        RefreshSchedule(nextPass: nextPass, interval: config.interval,
+                        automatic: failures.mapValues(\.nextRetry),
+                        manual: failures.compactMapValues(\.retryAfterUntil))
     }
 
     public func setProviders(_ providers: [any UsageProvider]) async {
@@ -125,7 +158,7 @@ public actor RefreshScheduler {
         }
         guard !Task.isCancelled else {
             for (_, account) in fetches {
-                inFlightAccountIDs.remove(account.account.id)
+                releaseReservation(for: account.account.id)
             }
             return
         }
@@ -163,6 +196,19 @@ public actor RefreshScheduler {
         }
     }
 
+    /// A read started before a credential or executable change can still fail
+    /// with the old configuration. Let the caller revalidate the account and
+    /// submit a new read once the old reservation (including queued work) ends.
+    public func waitForRefresh(accountID: String) async {
+        guard inFlightAccountIDs.contains(accountID) else { return }
+        await withCheckedContinuation { completionWaiters[accountID, default: []].append($0) }
+    }
+
+    private func releaseReservation(for id: String) {
+        inFlightAccountIDs.remove(id)
+        for waiter in completionWaiters.removeValue(forKey: id) ?? [] { waiter.resume() }
+    }
+
     /// Manual refresh for one account (e.g. "Refresh" menu item).
     public func refresh(provider: any UsageProvider, account: AccountDescriptor) async {
         let id = account.account.id
@@ -183,9 +229,20 @@ public actor RefreshScheduler {
 
     private func refreshReserved(provider: any UsageProvider, account: AccountDescriptor) async {
         let id = account.account.id
-        defer { inFlightAccountIDs.remove(id) }
+        defer { releaseReservation(for: id) }
         let generation = await store.beginRefreshWithGeneration(accountID: id)
-        let result = await fetch(provider: provider, account: account)
+        // Individual retries and the scheduled group share one concurrency cap.
+        if activeFetches < max(1, config.maxConcurrentRefreshes) {
+            activeFetches += 1
+        } else {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        defer {
+            if waiters.isEmpty { activeFetches -= 1 }
+            else { waiters.removeFirst().resume() }
+        }
+        guard await store.isCurrent(accountID: id, generation: generation) else { return }
+        let result = Task.isCancelled ? nil : await fetch(provider: provider, account: account)
         guard let result else {
             await store.cancelRefresh(accountID: id, generation: generation)
             return

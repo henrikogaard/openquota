@@ -33,10 +33,6 @@ struct OverviewPane: View {
         return order.map { (firstID[$0] ?? $0, byName[$0] ?? []) }
     }
 
-    private var lowestReading: MenuBarReading? {
-        .select(from: model.snapshots, accountID: "", windowID: "")
-    }
-
     private var lastUpdated: Date? {
         model.snapshots.compactMap(\.lastSuccessfulAt).max()
     }
@@ -44,7 +40,6 @@ struct OverviewPane: View {
     private var freshnessText: String {
         if model.isDemo { return L("Demo Data", "Demodata") }
         if model.refreshing { return L("Refreshing…", "Oppdaterer…") }
-        if let warning = model.accountWarning { return warning }
         if let lastUpdated {
             return L("Updated", "Oppdatert") + " " + lastUpdated.formatted(.relative(presentation: .named).locale(Localized.appLocale))
         }
@@ -109,9 +104,19 @@ struct OverviewPane: View {
                               ? Tokens.healthColor(fractionUsed: 0.6, colorScheme: colorScheme)
                               : Tokens.healthColor(fractionUsed: 0.1, colorScheme: colorScheme))
                         .frame(width: 6, height: 6)
-                    Text(freshnessText)
+                    if !model.isDemo, !model.refreshing, let warning = model.accountWarning {
+                        Button(warning) {
+                            model.requestedAccountID = AppModel.healthSelection
+                            onOpenAccounts()
+                        }
+                        .buttonStyle(.link)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .help(L("Open account health", "Vis kontostatus"))
+                    } else {
+                        Text(freshnessText)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
                     if !model.snapshots.isEmpty {
                         Text("·")
                             .foregroundStyle(.tertiary)
@@ -173,6 +178,7 @@ struct OverviewPane: View {
     }
 
     private var quotaHealthTile: some View {
+        let lowestReading = MenuBarReading.select(from: model.snapshots)
         let fraction = lowestReading?.window.fractionUsed ?? 0
         let tint = lowestReading == nil
             ? (colorScheme == .dark ? Color(red: 0.42, green: 0.67, blue: 0.98) : Color(red: 0.14, green: 0.44, blue: 0.86))
@@ -184,7 +190,13 @@ struct OverviewPane: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(tint)
                 Spacer()
-                Button(action: onOpenAccounts) {
+                Button {
+                    if let id = lowestReading?.snapshot.account.id,
+                       model.subscriptionConnections.contains(where: { $0.accountID == id }) {
+                        model.requestedAccountID = id
+                    }
+                    onOpenAccounts()
+                } label: {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
                         .modifier(InlineIconHover())
@@ -195,25 +207,44 @@ struct OverviewPane: View {
             .frame(height: 22)
 
             if let reading = lowestReading {
+                let snapshot = reading.snapshot
+                let provider = model.providerName(snapshot.providerID)
+                let label = snapshot.account.label?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let source = if let label, !label.isEmpty, label.caseInsensitiveCompare(provider) != .orderedSame {
+                    "\(label) · \(provider)"
+                } else {
+                    provider
+                }
+                let window = Localized.windowLabel(reading.window.label)
                 HStack(alignment: .center, spacing: 10) {
                     Ring(fractionUsed: reading.window.fractionUsed ?? 0, lineWidth: 3.2)
                         .frame(width: 26, height: 26)
                     Text("\(Int(reading.percentRemaining.rounded()))%")
                         .font(.system(size: 28, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(snapshot.isStale ? Color.secondary : Color.primary)
+                    Text(window)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(window)
                 }
-                let source = [
-                    model.providerName(reading.snapshot.providerID),
-                    Localized.windowLabel(reading.window.label),
-                    Format.reset(reading.window).map { $0 == Format.resetting ? L("now", "nå") : $0 }
-                ].compactMap { $0 }.joined(separator: " · ")
-                Text(source)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(source)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(source).help(source)
+                    if snapshot.isStale {
+                        TimelineView(.everyMinute) { _ in
+                            let age = snapshot.fetchedAt.formatted(.relative(presentation: .numeric).locale(Localized.appLocale))
+                            Label(L("Saved \(age)", "Lagret \(age)"), systemImage: "clock")
+                                .foregroundStyle(.orange)
+                        }
+                    } else if let reset = Format.reset(reading.window) {
+                        Text(reset == Format.resetting ? L("Resetting", "Nullstilles")
+                             : L("Resets in \(reset)", "Nullstilles om \(reset)"))
+                    }
+                }
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             } else {
                 Text("—")
                     .font(.system(size: 28, weight: .bold, design: .rounded))

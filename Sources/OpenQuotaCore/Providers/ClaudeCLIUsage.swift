@@ -36,7 +36,7 @@ public enum ClaudeCLIUsageCheck {
     ) async throws -> ClaudeUsageReading {
         guard let executable = resolveExecutable(
             preferredPath: executablePath, environment: environment, homeDirectory: homeDirectory) else {
-            throw ProviderError.badResponse(Localized.text("Claude Code CLI was not found", "Fant ikke Claude Code CLI"))
+            throw ProviderError.cliUnavailable(Localized.text("Claude Code CLI was not found", "Fant ikke Claude Code CLI"))
         }
         do {
             let result = try await CLIProvider.runWithStatus(
@@ -49,7 +49,7 @@ public enum ClaudeCLIUsageCheck {
                 timeout: timeout)
             return try parse(result.output, exitStatus: result.status)
         } catch ProviderError.notLoggedIn {
-            throw ProviderError.badResponse(Localized.text(
+            throw ProviderError.cliUnavailable(Localized.text(
                 "Could not start Claude Code. Check the CLI installation.",
                 "Kunne ikke starte Claude Code. Sjekk CLI-installasjonen."))
         }
@@ -92,12 +92,7 @@ public enum ClaudeCLIUsageCheck {
             + CodexExecutableResolver.searchDirectories(environment: environment, homeDirectory: homeDirectory)
         var seen = Set<String>()
         result["PATH"] = directories.filter { seen.insert($0).inserted }.joined(separator: ":")
-        let defaultDirectory = homeDirectory.appendingPathComponent(".claude")
-            .standardizedFileURL.resolvingSymlinksInPath().path
-        let directory = URL(fileURLWithPath: configDirectory).standardizedFileURL.path
-        if directory != defaultDirectory {
-            result["CLAUDE_CONFIG_DIR"] = directory
-        }
+        result["CLAUDE_CONFIG_DIR"] = ClaudeProfileStatus.overrideDirectory(configDirectory, homeDirectory: homeDirectory)
         return result
     }
 
@@ -172,6 +167,23 @@ public final class ClaudeCLIRefreshRequests: @unchecked Sendable {
 
     public init() {}
 
+    /// Restore the cooldown from the same snapshots that drive the Retry button,
+    /// before the first refresh. Desktop cards and passive-only logins never probe.
+    public func restoreFailures(from snapshots: [String: UsageSnapshot], connections: [SubscriptionConnection],
+                                now: Date = Date()) {
+        lock.lock()
+        defer { lock.unlock() }
+        for connection in connections where connection.kind == .claudeStatusLine && connection.cliUsageCheck == true {
+            let id = connection.accountID
+            guard let snapshot = snapshots[id], snapshot.errorMessage != nil,
+                  let attemptedAt = snapshot.lastAttemptedAt, attemptedAt <= now,
+                  now.timeIntervalSince(attemptedAt) < ClaudeCLIUsageCheck.minimumInterval else { continue }
+            // A reading already on disk when the probe failed must not clear
+            // the warning or permit another paid probe on launch.
+            failures[id] = (attemptedAt, attemptedAt)
+        }
+    }
+
     public func request(accountID: String? = nil, now: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }
@@ -194,10 +206,16 @@ public final class ClaudeCLIRefreshRequests: @unchecked Sendable {
     func shouldCheck(accountID: String, latest: Date?, now: Date) throws -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        let pressed = requestedByAccount[accountID] ?? requestedAt ?? .distantPast
+        var pressed = requestedByAccount[accountID] ?? requestedAt ?? .distantPast
         let reading = latest ?? .distantPast
-        if let failure = failures[accountID], reading > failure.priorReading {
-            failures[accountID] = nil
+        if let failure = failures[accountID] {
+            // A global Refresh during the countdown must not silently queue
+            // an extra paid check for the next automatic pass.
+            if pressed < failure.date.addingTimeInterval(ClaudeCLIUsageCheck.manualFloor) {
+                requestedByAccount[accountID] = .distantPast
+                pressed = .distantPast
+            }
+            if reading > failure.priorReading { failures[accountID] = nil }
         }
         let failure = failures[accountID]
         let last = max(reading, failure?.date ?? .distantPast)
@@ -257,26 +275,36 @@ public enum ClaudeProfileStatus: Equatable, Sendable {
         _ configDirectory: String,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> Bool {
-        let path = URL(fileURLWithPath: expanded(configDirectory, homeDirectory: homeDirectory))
-            .standardizedFileURL.path
-        return path == homeDirectory.appendingPathComponent(".claude").standardizedFileURL.path
+        overrideDirectory(configDirectory, homeDirectory: homeDirectory) == nil
     }
 
-    /// The Terminal command that signs in to `configDirectory`.
+    /// Installation stores canonical paths. The default Keychain login requires
+    /// an absent override even when ~/.claude links to another directory.
+    fileprivate static func overrideDirectory(_ configDirectory: String, homeDirectory: URL) -> String? {
+        let path = URL(fileURLWithPath: expanded(configDirectory, homeDirectory: homeDirectory))
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        let main = homeDirectory.appendingPathComponent(".claude").standardizedFileURL.resolvingSymlinksInPath()
+        return path == main.path ? nil : path
+    }
+
+    /// Clear the same overrides as the active check in a child shell only.
+    /// Pass a custom folder as a separate argument, never as shell source.
     public static func signInCommand(
         configDirectory: String,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String {
-        if isDefault(configDirectory, homeDirectory: homeDirectory) { return "claude" }
-        let path = URL(fileURLWithPath: expanded(configDirectory, homeDirectory: homeDirectory))
-            .standardizedFileURL.path
-        let home = homeDirectory.standardizedFileURL.path + "/"
+        let prefix = #"/bin/zsh -fc 'unset -m "CLAUDE*" "ANTHROPIC_*"; "#
+        guard let path = overrideDirectory(configDirectory, homeDirectory: homeDirectory) else {
+            return prefix + "exec claude'"
+        }
+        let command = prefix + #"export CLAUDE_CONFIG_DIR="$1"; exec claude' -- "#
+        let home = homeDirectory.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/")
         if path.hasPrefix(home), path.unicodeScalars.allSatisfy(safe.contains) {
-            return "CLAUDE_CONFIG_DIR=\"$HOME/\(path.dropFirst(home.count))\" claude"
+            return command + "\"$HOME/\(path.dropFirst(home.count))\""
         }
         let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        return "CLAUDE_CONFIG_DIR=\(quoted) claude"
+        return command + quoted
     }
 
     static func expanded(_ path: String, homeDirectory: URL) -> String {

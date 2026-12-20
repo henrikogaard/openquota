@@ -89,7 +89,7 @@ struct HistoryPane: View {
                     Text(L("Showing this Mac while preparing sync.", "Viser denne Macen mens synkronisering klargjøres."))
                         .foregroundStyle(.secondary)
                 }
-                if model.spend.isPartial, !model.spend.fileProblems.isEmpty {
+                if !model.spend.fileProblems.isEmpty || model.spend.recoveredFiles != nil {
                     logRecovery
                 }
                 if model.spend.pricingUnavailable {
@@ -661,20 +661,35 @@ struct HistoryPane: View {
     }
 
     private var logRecovery: some View {
-        let problems = model.spend.fileProblems.keys.sorted { $0.rawValue < $1.rawValue }
-            .map { "\(Self.name($0)) · \(model.spend.fileProblems[$0] ?? 0)" }.joined(separator: "   ")
+        let summary = model.spend
+        let problems = summary.fileProblems.keys.sorted { $0.rawValue < $1.rawValue }
+            .map { "\(Self.name($0)) · \(summary.fileProblems[$0] ?? 0)" }.joined(separator: "   ")
+        let counts = [
+            summary.recoveredFiles.map { L("\($0) recovered", "\($0) gjenopprettet") },
+            L("\(summary.retryableFiles) unreadable", "\(summary.retryableFiles) uleselige"),
+            L("\(summary.skippedFiles) too large", "\(summary.skippedFiles) for store")
+        ].compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Label(L("Incomplete files on this Mac", "Ufullstendige filer på denne Macen") + "   " + problems,
-                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                Text(L("Counts cover all dates. Recheck unreadable logs after repairs. Oversized files stay excluded.",
-                       "Antall gjelder alle datoer. Sjekk uleselige logger på nytt etter reparasjon. For store filer utelates."))
+                if problems.isEmpty {
+                    Label(L("Log recheck complete", "Loggsjekk fullført"), systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label(L("Incomplete files on this Mac", "Ufullstendige filer på denne Macen") + "   " + problems,
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                Text(L("All dates", "Alle datoer") + " · " + counts)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            Button(L("Recheck logs", "Sjekk logger igjen"), action: model.recheckLogs)
-                .disabled(model.isDemo || !model.spendEnabled || model.spendScanning || model.spend.pendingFiles > 0)
+            if !problems.isEmpty {
+                Button(L("Recheck logs", "Sjekk logger igjen"), action: model.recheckLogs)
+                    .disabled(model.isDemo || !model.spendEnabled || model.spendScanning ||
+                              summary.pendingFiles > 0 || summary.retryableFiles == 0)
+                    .help(L("Recheck unreadable logs after repairs. Oversized files stay excluded.",
+                            "Sjekk uleselige logger på nytt etter reparasjon. For store filer utelates."))
+            }
         }
     }
 

@@ -152,9 +152,24 @@ struct PopoverView: View {
                               ? Tokens.healthColor(fractionUsed: 0.6, colorScheme: colorScheme)
                               : Tokens.healthColor(fractionUsed: 0.1, colorScheme: colorScheme))
                         .frame(width: 5, height: 5)
-                    Text(freshnessText)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    if model.accountWarning != nil, !model.refreshing, !model.isDemo {
+                        Button {
+                            model.requestedAccountID = AppModel.healthSelection
+                            showSettings(tab: .accounts)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(freshnessText)
+                                Image(systemName: "chevron.right").font(.system(size: 9))
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11))
+                        .help(L("Account health", "Kontostatus"))
+                    } else {
+                        Text(freshnessText)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                 }
                 .padding(.horizontal, 4)

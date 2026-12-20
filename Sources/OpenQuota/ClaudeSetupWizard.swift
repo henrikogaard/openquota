@@ -21,8 +21,8 @@ struct ClaudeSetupWizard: View {
         var detail: String {
             switch self {
             case .main:
-                L("The login you get when you type claude in Terminal.",
-                  "Påloggingen du får når du skriver claude i Terminal.")
+                L("The default login in ~/.claude, even if Terminal uses another profile.",
+                  "Standardpåloggingen i ~/.claude, selv om Terminal bruker en annen profil.")
             case .another:
                 L("A second subscription in its own folder. Your usual login is not changed.",
                   "Et annet abonnement i en egen mappe. Den vanlige påloggingen endres ikke.")
@@ -159,8 +159,7 @@ struct ClaudeSetupWizard: View {
             numbered(1, L("Copy this command and run it in Terminal:", "Kopier denne kommandoen og kjør den i Terminal:"))
             Text(command)
                 .font(.system(.callout, design: .monospaced))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .card(horizontal: 10, vertical: 8)
                 .help(command)

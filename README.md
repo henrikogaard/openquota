@@ -30,10 +30,15 @@ provider accuracy. Estimated spend is API-rate value, not a subscription bill.
 4. Under **General → Menu Bar**, choose icon only, percentage only, icon +
    percentage, or provider + percentage, and optionally pin an account/window.
 
-The automatic reading is the **lowest** eligible percentage, not an average or
-combined balance. Cached readings can participate and are dimmed. A missing
-pinned source shows **—**, never a different account. Meters show what's left;
-balances, activity, and estimated spend remain separate.
+The default reading is the **lowest** eligible percentage. Saved readings are
+dimmed. When a provider summary combines current and saved readings, an
+asterisk marks the result. Hover to see each source and its timestamp.
+A missing pinned source shows **—**. Meters show what's left.
+
+Open **Accounts → Account health** or click the warning count in the menu
+to see failed checks, the last successful reading and the next estimated
+retry. [Recovery options](docs/accounts.md#recover-a-missing-reading) depend
+on the account and the cause of the failure.
 
 English and Norwegian Bokmål are supported. OpenQuota lives in the menu bar,
 not a normal Dock window. While Settings is open it shows a Dock icon and is

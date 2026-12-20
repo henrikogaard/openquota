@@ -43,7 +43,7 @@ public enum AntigravityCLIUsageCheck {
     ) async throws -> AntigravityUsageReading {
         guard let executable = resolveExecutable(
             preferredPath: executablePath, environment: environment, homeDirectory: homeDirectory) else {
-            throw ProviderError.badResponse(Localized.text(
+            throw ProviderError.cliUnavailable(Localized.text(
                 "Antigravity CLI (agy) was not found",
                 "Fant ikke Antigravity CLI (agy)"))
         }
@@ -283,7 +283,7 @@ public enum AntigravityCLIUsageCheck {
         do {
             try process.run()
         } catch {
-            throw ProviderError.badResponse(Localized.text(
+            throw ProviderError.cliUnavailable(Localized.text(
                 "Could not launch Antigravity CLI (agy).",
                 "Kunne ikke starte Antigravity CLI (agy)."))
         }

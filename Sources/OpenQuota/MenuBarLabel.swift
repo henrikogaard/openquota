@@ -109,10 +109,8 @@ struct MenuBarLabel: View {
         var out = AttributedString()
         switch style {
         case .iconOnly:
-            if let spend = todaySpendCompact {
-                out = AttributedString(spend)
-            }
-            return out
+            let marker = items.contains(where: \.hasMixedFreshness) ? "*" : nil
+            return AttributedString([marker, todaySpendCompact].compactMap { $0 }.joined(separator: " "))
         case .providerIconAndPercentage, .stackedIconAndPercentage, .stackedCodeAndPercentage, .ringIcons:
             return AttributedString("")
         case .percentageOnly, .iconAndPercentage:
@@ -157,7 +155,7 @@ struct MenuBarLabel: View {
     }
 
     private func percentSegment(for item: MenuBarItem) -> AttributedString {
-        var text = AttributedString(percentText(item))
+        var text = AttributedString(item.compactPercentage)
         if let pct = item.percentRemaining {
             let fractionUsed = min(max(1 - pct / 100, 0), 1)
             if fractionUsed >= Tokens.moderateThreshold {
@@ -203,13 +201,10 @@ struct MenuBarLabel: View {
                 disambiguator = nil
             }
             return MenuBarGraphicRenderer.Entry(
-                providerID: item.providerID,
+                summary: item,
                 displayName: displayName,
-                accountLabel: item.accountLabel,
                 shortCode: code,
-                disambiguator: disambiguator,
-                percentRemaining: item.percentRemaining,
-                isStale: item.isStale
+                disambiguator: disambiguator
             )
         }
     }
@@ -231,8 +226,9 @@ struct MenuBarLabel: View {
                         Image(systemName: symbol)
                             .opacity(allItemsStale ? 0.5 : 1)
                     }
-                    if style != .iconOnly || todaySpendCompact != nil {
-                        Text(attributedLabel)
+                    let label = attributedLabel
+                    if !label.characters.isEmpty {
+                        Text(label)
                             .lineLimit(1)
                             .monospacedDigit()
                     }
@@ -241,10 +237,6 @@ struct MenuBarLabel: View {
         }
         .help(sourceDescription)
         .accessibilityLabel(sourceDescription)
-    }
-
-    private func percentText(_ item: MenuBarItem) -> String {
-        item.percentRemaining.map { "\(Int($0.rounded()))%" } ?? "—"
     }
 
     private func itemTitle(_ item: MenuBarItem, compact: Bool) -> String {
@@ -303,9 +295,14 @@ struct MenuBarLabel: View {
                 if let merge = item.mergeStrategy, item.sourceReadings.count > 1 {
                     let detail = item.sourceReadings.map { reading in
                         let label = reading.snapshot.account.label ?? L("Default", "Standard")
-                        return "\(label) \(Int(reading.percentRemaining.rounded()))%"
-                    }.joined(separator: ", ")
-                    return "\(name): \(value)% (\(merge.shortSummary(count: item.sourceReadings.count)) — \(detail))"
+                        let window = Localized.windowLabel(reading.window.label)
+                        let status = reading.snapshot.isStale ? L("Saved", "Lagret") : L("Updated", "Oppdatert")
+                        let date = reading.snapshot.fetchedAt.formatted(
+                            Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Localized.appLocale))
+                        return "  \(label) · \(window) \(Int(reading.percentRemaining.rounded()))% · \(status) \(date)"
+                    }.joined(separator: "\n")
+                    let summary = merge.shortSummary(count: item.sourceReadings.count)
+                    return "\(name) \(item.compactPercentage) (\(summary))\n\(detail)"
                 }
                 if let reading = item.sourceReadings.first {
                     let windowName = Localized.windowLabel(reading.window.label)
@@ -315,6 +312,9 @@ struct MenuBarLabel: View {
                 return "\(name): \(value)%"
             }
             description = ([scope.title] + lines).joined(separator: "\n")
+            if items.contains(where: \.hasMixedFreshness) {
+                description += "\n" + L("* Includes saved and current readings", "* Inkluderer lagrede og ferske målinger")
+            }
         }
 
         if let spend = todaySpendReading {

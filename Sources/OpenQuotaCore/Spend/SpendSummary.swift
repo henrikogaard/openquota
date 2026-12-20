@@ -206,6 +206,9 @@ public struct SpendSummary: Sendable {
     public var skippedFiles = 0
     /// Files with lines that couldn't be used, until they change.
     public var unreadableFiles = 0
+    /// Reported on completion of a manual recheck, including a clean result.
+    public var recoveredFiles: Int?
+    public var retryableFiles: Int { max(0, fileProblems.values.reduce(0, +) - skippedFiles) }
     public var sourceCount = 0
     public var hasLogs = false
     public init() {}

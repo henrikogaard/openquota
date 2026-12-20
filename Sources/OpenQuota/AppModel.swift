@@ -9,13 +9,20 @@ final class AppModel {
     private(set) var snapshots: [UsageSnapshot] = []
     private(set) var refreshing = false
     private(set) var retryingAccounts: Set<String> = []
+    private(set) var refreshSchedule: RefreshSchedule?
+    static let healthSelection = "account-health"
     var requestedAccountID: String?
     private(set) var providers: [any UsageProvider] = []
     var accountWarning: String? {
-        let count = snapshots.filter { $0.errorMessage != nil }.count
+        let count = snapshots.filter { $0.healthIssue != nil }.count
         guard count > 0 else { return nil }
         return count == 1 ? L("1 account needs attention", "1 konto trenger tilsyn")
             : L("\(count) accounts need attention", "\(count) kontoer trenger tilsyn")
+    }
+
+    func automaticRetry(for snapshot: UsageSnapshot) -> Date? {
+        let connection = subscriptionConnections.first { $0.accountID == snapshot.account.id }
+        return refreshSchedule?.nextRetry(for: snapshot, connection: connection)
     }
 
     private(set) var profiles: [LocalAccountProfile] = []
@@ -30,10 +37,20 @@ final class AppModel {
     private(set) var accountOrder = UserDefaults.standard.stringArray(forKey: AppModel.accountOrderKey) ?? []
     /// Local profiles' account ids are hashed from what the profile finds;
     /// this maps them back to their sidebar row for ordering.
-    private var profileKeyByAccountID: [String: String] = [:]
+    private(set) var profileKeyByAccountID: [String: String] = [:]
     private var orderedAccountIDs: Set<String> = []
-    private(set) var codexLoginStatus: String?
+    // A nil owner belongs to Add Account, never to an existing connection.
+    private var codexLoginOwner: UUID?
+    private var codexLoginStatus: String?
     private(set) var codexLoginBusy = false
+
+    func codexStatus(for owner: UUID?) -> String? {
+        codexLoginOwner == owner ? codexLoginStatus : nil
+    }
+
+    func signingIn(_ owner: UUID?) -> Bool {
+        codexLoginBusy && codexLoginOwner == owner
+    }
     enum SettingsTab: Hashable { case overview, accounts, history, activity, general }
 
     let isDemo: Bool
@@ -140,6 +157,7 @@ final class AppModel {
         }
         snapshots = ordered(cached.values)
         rebuildProviders()
+        claudeCLIRefreshRequests.restoreFailures(from: cached, connections: subscriptionConnections)
         let scheduler = RefreshScheduler(providers: providers, store: store)
         self.scheduler = scheduler
         observeTask.task = Task { [weak self, store] in
@@ -206,6 +224,8 @@ final class AppModel {
         await refreshChangedStatusLineReadings()
         await store.markStale(olderThan: 300)
         let state = await store.state()
+        let schedule = await scheduler?.schedule
+        if refreshSchedule != schedule { refreshSchedule = schedule }
         await refreshProfileKeys(for: Set(state.snapshots.keys))
         let updated = ordered(state.snapshots.values)
         refreshing = state.isRefreshing
@@ -374,9 +394,13 @@ final class AppModel {
     func retry(_ connection: SubscriptionConnection) {
         let id = connection.accountID
         guard !isDemo, let scheduler, subscriptionConnections.contains(connection),
-              !codexLoginBusy, retryingAccounts.insert(id).inserted else { return }
+              !signingIn(connection.id), retryingAccounts.insert(id).inserted else { return }
+        if codexLoginOwner == connection.id { codexLoginStatus = nil }
         Task {
             defer { retryingAccounts.remove(id) }
+            if connection.kind == .codexAppServer {
+                await scheduler.waitForRefresh(accountID: id)
+            }
             let provider: (any UsageProvider)? = switch connection.kind {
             case .codexAppServer: providers.first { $0 is CodexUsageProvider }
             case .claudeStatusLine: providers.first { $0 is ClaudeStatusLineProvider }
@@ -394,6 +418,30 @@ final class AppModel {
             await scheduler.refresh(provider: provider, account: account)
             await pullFromStore()
         }
+    }
+
+    func retryLocal(providerID: String, key: String, accountID: String?) async throws {
+        guard !isDemo, let scheduler, retryingAccounts.insert(key).inserted else { return }
+        defer { retryingAccounts.remove(key) }
+        if let accountID { await scheduler.waitForRefresh(accountID: accountID) }
+        func matches(_ provider: any UsageProvider) -> Bool {
+            guard provider.id == providerID else { return false }
+            if let profile = provider as? ProfiledProvider {
+                return AccountOrder.profileKey(profile.profile.id) == key
+            }
+            return Self.isDetectedLocal(provider) && AccountOrder.providerKey(providerID) == key
+        }
+        guard let provider = providers.first(where: matches) else { return }
+        let accounts = try await provider.accounts()
+        // Signing in can replace the missing-file placeholder with a real ID.
+        guard let account = accounts.first(where: { $0.id == accountID })
+                ?? (accounts.count == 1 ? accounts.first : nil),
+              providers.contains(where: matches) else { throw ProviderError.notLoggedIn }
+        if let accountID, accountID != account.id {
+            await store.remove(accountID: accountID)
+        }
+        await scheduler.refresh(provider: provider, account: account)
+        await pullFromStore()
     }
 
     func refreshNow() {
@@ -741,6 +789,11 @@ final class AppModel {
         openAuthURL: @escaping @MainActor @Sendable (URL) -> Void
     ) {
         guard !isDemo, !codexLoginBusy else { return }
+        if let existingConnection {
+            guard subscriptionConnections.contains(existingConnection),
+                  !retryingAccounts.contains(existingConnection.accountID) else { return }
+        }
+        codexLoginOwner = existingConnection?.id
         if let existingConnection, existingConnection.kind != .codexAppServer {
             codexLoginStatus = L("This connection can't sign in with Codex.", "Denne tilkoblingen kan ikke logge inn med Codex.")
             return
@@ -815,8 +868,15 @@ final class AppModel {
                 }
                 self.codexLoginBusy = false
                 self.codexLoginTask = nil
-                self.codexLoginStatus = Self.codexConnectedStatus
-                self.configurationChanged()
+                if let existingConnection {
+                    self.codexLoginStatus = nil
+                    if let account = self.subscriptionConnections.first(where: { $0.id == existingConnection.id }) {
+                        self.retry(account)
+                    }
+                } else {
+                    self.codexLoginStatus = Self.codexConnectedStatus
+                    self.configurationChanged()
+                }
             } catch is CancellationError {
                 guard self.codexLoginGeneration == generation else { return }
                 self.codexLoginBusy = false
@@ -832,8 +892,8 @@ final class AppModel {
         }
     }
 
-    func cancelCodexLogin() {
-        guard codexLoginBusy else { return }
+    func cancelCodexLogin(for owner: UUID? = nil) {
+        guard signingIn(owner) else { return }
         codexLoginGeneration &+= 1
         codexLoginTask?.cancel()
         codexLoginTask = nil
@@ -843,6 +903,7 @@ final class AppModel {
 
     func removeSubscriptionConnection(_ connection: SubscriptionConnection) throws {
         guard !isDemo else { return }
+        cancelCodexLogin(for: connection.id)
         switch connection.kind {
         case .claudeStatusLine:
             let restored = try ClaudeStatusLineInstaller(store: subscriptionStore)
@@ -1044,10 +1105,10 @@ final class AppModel {
         configurationChanged()
     }
 
-    func detectedLocalProviders() async -> [(id: String, name: String, accounts: Int)] {
-        var out: [(String, String, Int)] = []
+    func detectedLocalProviders() async -> [(id: String, accountIDs: [String])] {
+        var out: [(String, [String])] = []
         for provider in providers where Self.isDetectedLocal(provider) {
-            out.append((provider.id, provider.displayName, (try? await provider.accounts())?.count ?? 0))
+            out.append((provider.id, (try? await provider.accounts())?.map(\.id) ?? []))
         }
         return out
     }

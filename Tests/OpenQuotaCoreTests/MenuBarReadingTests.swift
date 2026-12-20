@@ -154,9 +154,12 @@ final class MenuBarReadingTests: XCTestCase {
         XCTAssertEqual(avg[0].sourceReadings.count, 2)
         XCTAssertEqual(avg[0].percentRemaining ?? -1, 75, accuracy: 0.001)
         XCTAssertFalse(avg[0].isStale)
+        XCTAssertTrue(avg[0].hasMixedFreshness)
+        XCTAssertEqual(avg[0].compactPercentage, "75%*")
         XCTAssertEqual(avg[0].mergeStrategy, .mergeAverage)
         // OpenCode Go merged: 80% and 40% -> avg 60%.
         XCTAssertEqual(avg[1].percentRemaining ?? -1, 60, accuracy: 0.001)
+        XCTAssertEqual(avg[1].compactPercentage, "60%")
 
         let highest = MenuBarReading.selectItems(from: snapshots, scope: .allProviders, strategy: .mergeHighest)
         XCTAssertEqual(highest[0].percentRemaining ?? -1, 90, accuracy: 0.001)
@@ -165,6 +168,28 @@ final class MenuBarReadingTests: XCTestCase {
         let lowest = MenuBarReading.selectItems(from: snapshots, scope: .allProviders, strategy: .mergeLowest)
         XCTAssertEqual(lowest[0].percentRemaining ?? -1, 60, accuracy: 0.001)
         XCTAssertEqual(lowest[1].percentRemaining ?? -1, 40, accuracy: 0.001)
+    }
+
+    func test_mixedMarkerOnlyAppliesToGroupsUsingBothSavedAndFreshReadings() throws {
+        let saved = snapshot("saved", windows: [weekly], stale: true)
+        let fresh = snapshot("fresh", windows: [session])
+        for strategy in [MenuBarMultiAccountStrategy.mergeLowest, .mergeHighest, .mergeAverage] {
+            let merged = try XCTUnwrap(MenuBarReading.selectItems(
+                from: [saved, fresh], scope: .selected, strategy: strategy, selectedProviderKeys: ["test"]).first)
+            XCTAssertTrue(merged.hasMixedFreshness)
+            XCTAssertFalse(merged.isStale)
+        }
+        let pinned = try XCTUnwrap(MenuBarReading.selectItems(
+            from: [saved, fresh], scope: .singleAccount, pinnedAccountID: "saved").first)
+        XCTAssertTrue(pinned.isStale)
+        XCTAssertEqual(pinned.compactPercentage, "13%")
+        let stale = try XCTUnwrap(MenuBarReading.selectItems(
+            from: [saved, snapshot("old", windows: [weekly], stale: true)], scope: .allProviders).first)
+        XCTAssertTrue(stale.isStale)
+        XCTAssertFalse(stale.hasMixedFreshness)
+        XCTAssertEqual(stale.compactPercentage, "13%")
+        let separate = MenuBarReading.selectItems(from: [saved, fresh], scope: .allProviders, strategy: .separate)
+        XCTAssertEqual(separate.map(\.compactPercentage), ["13%", "80%"])
     }
 
     func test_deduplicationPreservesDistinctOpenCodeWorkspacesAndOtherProviderAccounts() {
@@ -234,6 +259,7 @@ final class MenuBarReadingTests: XCTestCase {
 
         let avg = MenuBarReading.selectItems(from: snapshots, scope: .allProviders, strategy: .mergeAverage)
         XCTAssertEqual(avg[0].sourceReadings.count, 2)
+        XCTAssertFalse(avg[0].hasMixedFreshness, "A deduplicated stale workspace must not mark the summary")
         XCTAssertEqual(avg[0].percentRemaining ?? -1, 50, accuracy: 0.001)
         XCTAssertEqual(avg[1].percentRemaining ?? -1, 50, accuracy: 0.001)
 
@@ -280,6 +306,7 @@ final class MenuBarReadingTests: XCTestCase {
         XCTAssertEqual(mergedSelected.map(\.groupKey), ["claude", "codex"])
         XCTAssertEqual(mergedSelected[0].percentRemaining ?? -1, 80, accuracy: 0.001)
         XCTAssertNil(mergedSelected[1].percentRemaining)
+        XCTAssertEqual(mergedSelected[1].compactPercentage, "—")
     }
 
     func test_shortCodeMapsBuiltinsDisambiguatesAccountsAndFallsBack() {

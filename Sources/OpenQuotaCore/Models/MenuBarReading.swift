@@ -117,6 +117,17 @@ public struct MenuBarItem: Sendable, Equatable, Identifiable {
     public var sourceReadings: [MenuBarReading]
     public var mergeStrategy: MenuBarMultiAccountStrategy?
 
+    /// Only count readings that survived quota-pool deduplication. A fully
+    /// saved item is dimmed separately, including a pinned account.
+    public var hasMixedFreshness: Bool {
+        sourceReadings.contains { $0.snapshot.isStale } && sourceReadings.contains { !$0.snapshot.isStale }
+    }
+
+    public var compactPercentage: String {
+        guard let percentRemaining, let percent = Int(exactly: percentRemaining.rounded()) else { return "—" }
+        return "\(percent)%" + (hasMixedFreshness ? "*" : "")
+    }
+
     public init(
         id: String,
         providerID: String,

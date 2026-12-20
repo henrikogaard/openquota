@@ -62,6 +62,18 @@ final class ClaudeCLIUsageTests: XCTestCase {
         }
     }
 
+    func test_missingCLIIndicatesInstallationIssue() async throws {
+        let root = try makeDirectory()
+        do {
+            _ = try await ClaudeCLIUsageCheck.run(
+                configDirectory: root.path, workingDirectory: root,
+                executablePath: root.appendingPathComponent("missing").path, environment: [:], homeDirectory: root)
+            XCTFail("Expected unavailable CLI")
+        } catch ProviderError.cliUnavailable {
+            // The recovery UI must not offer a sign-in command for an absent CLI.
+        }
+    }
+
     func test_scopedRetryHonorsFailedAttemptsAndNewPassiveReadings() throws {
         let now = Date()
         let latest = now.addingTimeInterval(-120)
@@ -72,10 +84,14 @@ final class ClaudeCLIUsageTests: XCTestCase {
         let encoded = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970))
         XCTAssertFalse(try requests.shouldCheck(accountID: "work", latest: encoded, now: now.addingTimeInterval(300)))
         requests.recordFailure(accountID: "work", priorReading: latest, now: now)
-        requests.request(accountID: "work", now: now.addingTimeInterval(5))
+        requests.request(now: now.addingTimeInterval(5))
         XCTAssertThrowsError(try requests.shouldCheck(accountID: "work", latest: latest, now: now.addingTimeInterval(59))) {
             XCTAssertTrue($0 is RefreshDeferred)
         }
+        XCTAssertThrowsError(try requests.shouldCheck(accountID: "work", latest: latest, now: now.addingTimeInterval(60))) {
+            XCTAssertTrue($0 is RefreshDeferred, "An early global refresh does not queue a paid check")
+        }
+        requests.request(accountID: "work", now: now.addingTimeInterval(60))
         XCTAssertTrue(try requests.shouldCheck(accountID: "work", latest: latest, now: now.addingTimeInterval(60)))
         XCTAssertFalse(try requests.shouldCheck(accountID: "work", latest: now.addingTimeInterval(10), now: now.addingTimeInterval(70)))
     }
@@ -119,6 +135,80 @@ final class ClaudeCLIUsageTests: XCTestCase {
         let after = await snapshots.snapshot(for: connection.accountID)
         XCTAssertEqual(counter.value, 1)
         XCTAssertEqual(before, after)
+    }
+
+    func test_relaunchRetainsFailedProbeUntilANewerPassiveReading() async throws {
+        let root = try makeDirectory()
+        let store = SubscriptionConnectionStore(url: root.appendingPathComponent("connections.json"))
+        var connection = try store.addClaude(label: "Work", configurationDirectory: root.path)
+        connection.cliUsageCheck = true
+        let counter = CheckCounter()
+        let check: ClaudeStatusLineProvider.CLICheck = { _, _ in
+            _ = counter.increment()
+            throw ProviderError.timedOut
+        }
+        let cache = SnapshotCache(url: root.appendingPathComponent("snapshots.json"))
+        let first = SnapshotStore()
+        let provider = ClaudeStatusLineProvider(connections: [connection], store: store, cliCheck: check)
+        await RefreshScheduler(providers: [provider], store: first).refreshAll()
+        try cache.save(await first.snapshots)
+        let saved = cache.load()
+        let failed = try XCTUnwrap(saved[connection.accountID])
+        let attemptedAt = try XCTUnwrap(failed.lastAttemptedAt)
+        XCTAssertNotNil(failed.errorMessage)
+
+        let restarted = SnapshotStore()
+        await restarted.restore(saved)
+        let requests = ClaudeCLIRefreshRequests()
+        requests.restoreFailures(from: saved, connections: [connection])
+        let resumed = ClaudeStatusLineProvider(connections: [connection], store: store,
+                                              refreshRequests: requests, cliCheck: check)
+        let scheduler = RefreshScheduler(providers: [resumed], store: restarted)
+        await scheduler.refreshAll()
+        XCTAssertEqual(counter.value, 1)
+
+        let url = try store.readingURL(for: connection.id)
+        func writeReading(at date: Date) throws {
+            let passive = ClaudeUsageReading(recordedAt: date, fiveHour: nil,
+                                             sevenDay: .init(usedPercentage: 44, resetsAt: nil))
+            try JSONEncoder.openQuota.encode(passive).write(to: url)
+        }
+        try writeReading(at: attemptedAt.addingTimeInterval(-120))
+        await scheduler.refreshAll(force: true)
+        let unchanged = await restarted.snapshot(for: connection.accountID)
+        XCTAssertEqual(unchanged, failed)
+        try writeReading(at: attemptedAt.addingTimeInterval(1))
+        await scheduler.refreshAll(force: true)
+        let recovered = await restarted.snapshot(for: connection.accountID)
+        XCTAssertNil(recovered?.errorMessage)
+        XCTAssertEqual(recovered?.windows.first?.used, 44)
+        XCTAssertEqual(counter.value, 1)
+    }
+
+    func test_restoredCooldownUsesOriginalAttemptForAutomaticAndManualChecks() throws {
+        let root = try makeDirectory()
+        let store = SubscriptionConnectionStore(url: root.appendingPathComponent("connections.json"))
+        var connection = try store.addClaude(label: "Main", configurationDirectory: root.path)
+        connection.cliUsageCheck = true
+        let id = connection.accountID
+        let attempted = Date()
+        let earlier = attempted.addingTimeInterval(-120)
+        let failure = UsageSnapshot(account: AccountIdentity(providerID: "claude", id: id),
+                                    providerID: "claude", fetchedAt: earlier, isStale: true,
+                                    errorMessage: "Failed", lastAttemptedAt: attempted)
+        for manual in [false, true] {
+            let requests = ClaudeCLIRefreshRequests()
+            let restart = attempted.addingTimeInterval(10)
+            requests.restoreFailures(from: [id: failure], connections: [connection], now: restart)
+            let delay = manual ? ClaudeCLIUsageCheck.manualFloor : ClaudeCLIUsageCheck.minimumInterval
+            XCTAssertThrowsError(try requests.shouldCheck(accountID: id, latest: earlier,
+                                                          now: attempted.addingTimeInterval(delay - 1))) {
+                XCTAssertTrue($0 is RefreshDeferred)
+            }
+            let eligible = attempted.addingTimeInterval(delay)
+            if manual { requests.request(accountID: id, now: eligible) }
+            XCTAssertTrue(try requests.shouldCheck(accountID: id, latest: earlier, now: eligible))
+        }
     }
 
     func test_launchEnvironmentDropsOverridesAndSetsConfigOnlyForNonDefaultFolder() throws {
@@ -296,13 +386,46 @@ final class ClaudeProfileStatusTests: XCTestCase {
 
     func test_signInCommand() {
         let home = URL(fileURLWithPath: "/Users/fixture")
-        XCTAssertEqual(ClaudeProfileStatus.signInCommand(configDirectory: "~/.claude", homeDirectory: home), "claude")
-        XCTAssertEqual(ClaudeProfileStatus.signInCommand(configDirectory: "/Users/fixture/.claude/", homeDirectory: home), "claude")
-        XCTAssertEqual(ClaudeProfileStatus.signInCommand(configDirectory: "~/.claude-work", homeDirectory: home),
-                       #"CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude"#)
-        XCTAssertEqual(ClaudeProfileStatus.signInCommand(configDirectory: "/Volumes/it's here", homeDirectory: home),
-                       #"CLAUDE_CONFIG_DIR='/Volumes/it'\''s here' claude"#)
+        let main = ClaudeProfileStatus.signInCommand(configDirectory: "~/.claude", homeDirectory: home)
+        XCTAssertEqual(ClaudeProfileStatus.signInCommand(configDirectory: "/Users/fixture/.claude/", homeDirectory: home), main)
+        XCTAssertTrue(main.contains(#"unset -m "CLAUDE*" "ANTHROPIC_*""#))
+        XCTAssertFalse(main.contains("CLAUDE_CONFIG_DIR="))
+        let work = ClaudeProfileStatus.signInCommand(configDirectory: "~/.claude-work", homeDirectory: home)
+        XCTAssertTrue(work.hasSuffix(#"-- "$HOME/.claude-work""#))
+        let spaced = ClaudeProfileStatus.signInCommand(configDirectory: "/Volumes/it's here", homeDirectory: home)
+        XCTAssertTrue(spaced.hasSuffix(#"-- '/Volumes/it'\''s here'"#))
     }
+
+    #if os(macOS)
+    func test_copiedCommandMatchesProbeForSymlinkedDefaultAndCustomFolder() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let target = home.appendingPathComponent("profile")
+        let custom = home.appendingPathComponent("work's $folder")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".claude"), withDestinationURL: target)
+        let executable = home.appendingPathComponent("claude")
+        try Data("""
+        #!/bin/sh
+        [ -z "$ANTHROPIC_API_KEY$ANTHROPIC_BASE_URL$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 1
+        printf '%s' "${CLAUDE_CONFIG_DIR-default}"
+        """.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let env = ["PATH": home.path, "HOME": home.path, "CLAUDE_CONFIG_DIR": "/other",
+                   "ANTHROPIC_API_KEY": "mock", "ANTHROPIC_BASE_URL": "mock", "CLAUDE_CODE_OAUTH_TOKEN": "mock"]
+        for (folder, expected) in [(target.path, "default"), (custom.path, custom.path)] {
+            let probe = ClaudeCLIUsageCheck.launchEnvironment(executable: executable, configDirectory: folder,
+                                                              environment: env, homeDirectory: home)
+            XCTAssertEqual(probe["CLAUDE_CONFIG_DIR"] ?? "default", expected)
+            let command = ClaudeProfileStatus.signInCommand(configDirectory: folder, homeDirectory: home)
+            let output = try await CLIProvider.run(binary: URL(fileURLWithPath: "/bin/sh"),
+                                                   args: ["-c", command], environment: env, currentDirectory: home)
+            XCTAssertEqual(String(decoding: output, as: UTF8.self), expected)
+        }
+    }
+    #endif
 }
 
 final class AccountEmailTests: XCTestCase {
