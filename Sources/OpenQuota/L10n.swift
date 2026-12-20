@@ -8,6 +8,9 @@ func L(_ en: String, _ nb: String) -> String { Localized.text(en, nb) }
 func providerError(_ message: String, providerID: String) -> String {
     guard message == ProviderError.unauthorized.userMessage else { return message }
     switch providerID {
+    case "claude":
+        return L("Claude rejected this profile’s sign-in. Sign in again in Terminal.",
+                 "Claude avviste påloggingen for denne profilen. Logg inn på nytt i Terminal.")
     case "cursor":
         return L("Cursor session expired or rejected. Add a new Cursor session token in Settings to reconnect.",
                  "Cursor-økten er utløpt eller avvist. Legg til en ny Cursor-øktnøkkel i Innstillinger for å koble til igjen.")

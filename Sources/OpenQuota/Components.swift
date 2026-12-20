@@ -241,13 +241,14 @@ struct CompactQuotaRow: View {
     @AppStorage(PopoverPreferences.showPacingKey) private var showPacing = true
     var window: UsageWindow
     var account: AccountColumn? = nil
+    var isStale = false
 
     static func fits(_ window: UsageWindow) -> Bool {
         window.fractionUsed != nil
     }
 
     var body: some View {
-        let status = QuotaWindowStatus(window: window, showPacing: showPacing)
+        let status = QuotaWindowStatus(window: window, showPacing: showPacing && !isStale)
         let health = status.health(colorScheme)
         HStack(spacing: 9) {
             Ring(fractionUsed: status.fractionUsed, pace: status.pace, lineWidth: 2.5)

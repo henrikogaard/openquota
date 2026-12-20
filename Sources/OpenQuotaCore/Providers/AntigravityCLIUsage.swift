@@ -401,13 +401,25 @@ public enum AntigravityCLIUsageCheck {
 public final class AntigravityCLIRefreshRequests: @unchecked Sendable {
     private let lock = NSLock()
     private var requestedAt: Date?
+    private var requestedByAccount: [String: Date] = [:]
 
     public init() {}
 
-    public func request(now: Date = Date()) {
+    public func request(accountID: String? = nil, now: Date = Date()) {
         lock.lock()
-        requestedAt = now
-        lock.unlock()
+        defer { lock.unlock() }
+        if let accountID {
+            requestedByAccount[accountID] = now
+        } else {
+            requestedAt = now
+            requestedByAccount.removeAll()
+        }
+    }
+
+    func latest(for accountID: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestedByAccount[accountID] ?? requestedAt
     }
 
     public var latest: Date? {

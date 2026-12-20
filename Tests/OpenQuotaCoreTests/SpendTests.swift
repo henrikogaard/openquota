@@ -371,6 +371,72 @@ final class SpendTests: XCTestCase {
         XCTAssertFalse(fixed.isPartial)
     }
 
+    func testRecheckOnlyReadsDamagedFilesAndKeepsGoodRequests() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("log.jsonl")
+        let valid = try json(claude(id: "first", model: "known"))
+        let repaired = try json(claude(id: "second", model: "known"))
+        var broken = repaired
+        broken[0] = UInt8(ascii: "!")
+        try (valid + broken).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        try json(claude(id: "other", model: "known")).write(to: root.appendingPathComponent("good.jsonl"))
+        let scanner = LocalSpendScanner(limits: .init(), pricing: pricing)
+        let sources = [SpendLogSource(provider: .claude, directory: root)]
+        let initial = await scanner.scan(sources: sources, now: now, calendar: calendar)
+        XCTAssertEqual(initial.unreadableFiles, 1)
+        let retry = await scanner.scan(sources: sources, now: now, calendar: calendar, recheckUnreadable: true)
+        XCTAssertTrue(retry.isPartial)
+        XCTAssertEqual(retry.filesReused, 1)
+        XCTAssertEqual(retry.total(period: .today, now: now, calendar: calendar).pricedEvents, 2)
+        try Data().write(to: file)
+        let truncated = await scanner.scan(sources: sources, now: now, calendar: calendar, recheckUnreadable: true)
+        XCTAssertTrue(truncated.isPartial)
+        XCTAssertEqual(truncated.total(period: .today, now: now, calendar: calendar).pricedEvents, 2)
+        try (valid + repaired).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        let cached = await scanner.scan(sources: sources, now: now, calendar: calendar)
+        XCTAssertTrue(cached.isPartial)
+        let fixed = await scanner.scan(sources: sources, now: now, calendar: calendar, recheckUnreadable: true)
+        XCTAssertEqual(fixed.filesRead, 1)
+        XCTAssertEqual(fixed.filesReused, 1)
+        XCTAssertFalse(fixed.isPartial)
+        XCTAssertEqual(fixed.total(period: .today, now: now, calendar: calendar).pricedEvents, 3)
+    }
+
+    func testRecheckContinuesAcrossPasses() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sources = [SpendLogSource(provider: .claude, directory: root)]
+        let files = try ["a", "b"].map { id in
+            (root.appendingPathComponent(id + ".jsonl"),
+             try json(claude(id: id, model: "known")) + json(claude(id: id + "2", model: "known")))
+        }
+        var limits = LocalSpendScanner.Limits()
+        limits.scanBytes = files[0].1.count + 1
+        let scanner = LocalSpendScanner(limits: limits, pricing: pricing)
+        for (url, data) in files {
+            var bad = data
+            bad[0] = UInt8(ascii: "!")
+            try bad.write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        }
+        _ = await scanner.scan(sources: sources, now: now, calendar: calendar)
+        let before = await scanner.scan(sources: sources, now: now, calendar: calendar)
+        XCTAssertEqual(before.unreadableFiles, 2)
+        for (url, data) in files {
+            try data.write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        }
+        let first = await scanner.scan(sources: sources, now: now, calendar: calendar, recheckUnreadable: true)
+        XCTAssertEqual(first.pendingFiles, 1)
+        let last = await scanner.scan(sources: sources, now: now, calendar: calendar)
+        XCTAssertEqual(last.pendingFiles, 0)
+        XCTAssertFalse(last.isPartial)
+        XCTAssertEqual(last.total(period: .today, now: now, calendar: calendar).pricedEvents, 4)
+    }
+
     func testFileRewrittenAtTheSameSizeIsReadAgain() async throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }

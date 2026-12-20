@@ -44,6 +44,7 @@ struct OverviewPane: View {
     private var freshnessText: String {
         if model.isDemo { return L("Demo Data", "Demodata") }
         if model.refreshing { return L("Refreshing…", "Oppdaterer…") }
+        if let warning = model.accountWarning { return warning }
         if let lastUpdated {
             return L("Updated", "Oppdatert") + " " + lastUpdated.formatted(.relative(presentation: .named).locale(Localized.appLocale))
         }
@@ -104,7 +105,7 @@ struct OverviewPane: View {
                     Circle()
                         .fill(model.isDemo
                               ? Color.secondary.opacity(0.6)
-                              : model.refreshing
+                              : model.refreshing || model.accountWarning != nil
                               ? Tokens.healthColor(fractionUsed: 0.6, colorScheme: colorScheme)
                               : Tokens.healthColor(fractionUsed: 0.1, colorScheme: colorScheme))
                         .frame(width: 6, height: 6)

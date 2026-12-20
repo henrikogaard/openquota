@@ -318,6 +318,11 @@ struct AccountsPane: View {
                 Text(errorText).font(.caption).foregroundStyle(.red).padding(8)
             }
         }
+        .onChange(of: model.requestedAccountID, initial: true) { _, id in
+            guard let id, let item = items.first(where: { $0.orderKey == id }) else { return }
+            selection = item.id
+            model.requestedAccountID = nil
+        }
         .task { await reload() }
         .sheet(isPresented: $adding, onDismiss: reloadSoon) {
             AddAccountSheet(model: model) { adding = false }
@@ -529,6 +534,39 @@ struct ExperimentalBadge: View {
     }
 }
 
+struct SubscriptionRetryButton: View {
+    var model: AppModel
+    var connection: SubscriptionConnection
+    var refresh = false
+
+    var body: some View {
+        if connection.kind == .claudeStatusLine, connection.cliUsageCheck == true,
+           let attempt = model.snapshots.first(where: { $0.account.id == connection.accountID && $0.errorMessage != nil })?.lastAttemptedAt,
+           attempt.addingTimeInterval(ClaudeCLIUsageCheck.manualFloor) > Date() {
+            let available = attempt.addingTimeInterval(ClaudeCLIUsageCheck.manualFloor)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                button(wait: max(0, Int(ceil(available.timeIntervalSince(context.date)))))
+            }
+        } else {
+            button(wait: 0)
+        }
+    }
+
+    private func button(wait: Int) -> some View {
+        let busy = model.retryingAccounts.contains(connection.accountID)
+        let title = refresh ? L("Refresh", "Oppdater") : L("Retry", "Prøv igjen")
+        let retry = wait > 0 ? L("Retry in \(wait)s", "Prøv om \(wait) s") : title
+        return Button { model.retry(connection) } label: {
+            Label(busy ? L("Checking…", "Sjekker…") : retry, systemImage: "arrow.clockwise")
+        }
+        .disabled(model.isDemo || model.codexLoginBusy || busy || wait > 0)
+        .help(connection.kind == .claudeStatusLine && connection.cliUsageCheck == true
+              ? L("Check this profile only. A CLI check counts toward your subscription.",
+                  "Sjekk bare denne profilen. En CLI-sjekk teller mot abonnementet.")
+              : L("Refresh this account only", "Oppdater bare denne kontoen"))
+    }
+}
+
 struct AccountDetail: View {
     var model: AppModel
     var item: AccountItem
@@ -538,6 +576,7 @@ struct AccountDetail: View {
     @FocusState private var labelFocused: Bool
     @State private var errorText: String?
     @State private var replacingAccount: AccountDescriptor?
+    @State private var copiedCommand = false
 
     private var snapshot: UsageSnapshot? {
         switch item.kind {
@@ -587,6 +626,7 @@ struct AccountDetail: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var heroTint: Color? {
+        if snapshot?.errorMessage != nil { return .orange }
         guard let worst = snapshot?.windows.compactMap(\.fractionUsed).max() else { return nil }
         return Tokens.healthColor(fractionUsed: worst, colorScheme: colorScheme)
     }
@@ -671,7 +711,8 @@ struct AccountDetail: View {
             }
             if let snapshot, !snapshot.windows.isEmpty || snapshot.errorMessage != nil
                 || (["openrouter", "opencode-console"].contains(snapshot.providerID) && snapshot.creditsRemaining != nil) {
-                Section(L("Usage", "Bruk")) {
+                Section(snapshot.isStale && snapshot.lastSuccessfulAt != nil
+                        ? L("Usage · Saved reading", "Bruk · Lagret måling") : L("Usage", "Bruk")) {
                     ForEach(snapshot.windows) { window in
                         if snapshot.providerID == "openrouter", window.kind == .credits {
                             OpenRouterKeyUsage(window: window, totalSpend: snapshot.openRouter?.totalSpend)
@@ -688,7 +729,11 @@ struct AccountDetail: View {
                                    detail: nil)
                     }
                     if let error = snapshot.errorMessage {
-                        Text(providerError(error, providerID: snapshot.providerID)).foregroundStyle(.orange)
+                        if case .subscription(let connection) = item.kind {
+                            recovery(connection, error: error)
+                        } else {
+                            Text(providerError(error, providerID: snapshot.providerID)).foregroundStyle(.orange)
+                        }
                     }
                 }
             }
@@ -703,11 +748,6 @@ struct AccountDetail: View {
                     if let successfulAt = snapshot.lastSuccessfulAt {
                         LabeledContent(L("Last successful reading", "Siste vellykkede måling")) {
                             Text(timestamp(successfulAt))
-                        }
-                        if snapshot.isStale {
-                            Text(L("Saved reading", "Lagret måling"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
                     } else {
                         LabeledContent(L("Last successful reading", "Siste vellykkede måling")) {
@@ -748,25 +788,20 @@ struct AccountDetail: View {
             if case .subscription(let connection) = item.kind {
                 switch connection.kind {
                 case .codexAppServer:
-                    Section(L("Codex sign-in", "Codex-pålogging")) {
-                        if let status = model.codexLoginStatus {
-                            Text(status).foregroundStyle(model.codexLoginBusy ? Color.secondary : .orange)
-                        }
-                        if model.codexLoginBusy {
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Spacer()
-                                Button(L("Cancel", "Avbryt")) { model.cancelCodexLogin() }
+                    if snapshot?.errorMessage == nil || model.codexLoginBusy || model.codexLoginStatus != nil {
+                        Section(L("Codex sign-in", "Codex-pålogging")) {
+                            if let status = model.codexLoginStatus {
+                                Text(status).foregroundStyle(model.codexLoginBusy ? Color.secondary : .orange)
                             }
-                        } else {
-                            Button(L("Reconnect with ChatGPT…", "Koble til ChatGPT på nytt…")) {
-                                model.startCodexLogin(
-                                    label: connection.label,
-                                    executablePath: nil,
-                                    existingConnection: connection,
-                                    openAuthURL: { url in NSWorkspace.shared.open(url) })
+                            if model.codexLoginBusy {
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Spacer()
+                                    Button(L("Cancel", "Avbryt")) { model.cancelCodexLogin() }
+                                }
+                            } else if snapshot?.errorMessage == nil {
+                                reconnectButton(connection)
                             }
-                            .disabled(model.isDemo)
                         }
                     }
                 case .claudeStatusLine:
@@ -791,8 +826,9 @@ struct AccountDetail: View {
                             "Kjører Claude CLI med påloggingen i denne mappen hvert 30. minutt og når du trykker Oppdater, slik at kortet holdes oppdatert selv om du ikke bruker påloggingen i terminalen. Hver sjekk sender én liten forespørsel som teller mot abonnementet. For kontoen i Claude Desktop: logg den inn i en egen mappe og koble til den."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Button(L("Refresh", "Oppdater")) { model.refreshNow() }
-                            .disabled(model.refreshing || model.isDemo)
+                        if snapshot?.errorMessage == nil {
+                            SubscriptionRetryButton(model: model, connection: connection, refresh: true)
+                        }
                     }
                 case .antigravityStatusLine:
                     Section("Antigravity") {
@@ -817,8 +853,9 @@ struct AccountDetail: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
-                            Button(L("Refresh", "Oppdater")) { model.refreshNow() }
-                                .disabled(model.refreshing || model.isDemo)
+                            if snapshot?.errorMessage == nil {
+                                SubscriptionRetryButton(model: model, connection: connection, refresh: true)
+                            }
                             Button(L("Open agy in Terminal", "Åpne agy i Terminal")) {
                                 model.openAntigravityTerminal(for: connection)
                             }
@@ -881,28 +918,79 @@ struct AccountDetail: View {
         }
     }
 
-    private var source: String {
-        if let credentialSource = snapshot?.credentialSource {
-            return model.credentialSourceName(credentialSource)
+    @ViewBuilder private func recovery(_ connection: SubscriptionConnection, error: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(providerError(error, providerID: item.providerID), systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            if connection.kind == .claudeStatusLine {
+                let command = ClaudeProfileStatus.signInCommand(configDirectory: connection.directory)
+                Text(L("Run this in Terminal to check this profile. Use /login if prompted, then retry.",
+                       "Kjør dette i Terminal for å sjekke profilen. Bruk /login hvis du blir bedt om det, og prøv igjen."))
+                    .foregroundStyle(.secondary)
+                Text(command).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if connection.cliUsageCheck == true {
+                    Text(L("A CLI check counts toward this subscription. Allow a minute between checks.",
+                           "En CLI-sjekk teller mot abonnementet. Vent ett minutt mellom sjekkene."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                SubscriptionRetryButton(model: model, connection: connection)
+                if connection.kind == .claudeStatusLine {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        copiedCommand = NSPasteboard.general.setString(
+                            ClaudeProfileStatus.signInCommand(configDirectory: connection.directory), forType: .string)
+                    } label: {
+                        Label(copiedCommand ? L("Copied", "Kopiert") : L("Copy command", "Kopier kommando"),
+                              systemImage: copiedCommand ? "checkmark" : "doc.on.doc")
+                    }
+                } else if connection.kind == .codexAppServer {
+                    reconnectButton(connection)
+                }
+            }
         }
-        return switch item.kind {
+        .padding(.vertical, 4)
+    }
+
+    private func reconnectButton(_ connection: SubscriptionConnection) -> some View {
+        Button(L("Reconnect with ChatGPT…", "Koble til ChatGPT på nytt…")) {
+            model.startCodexLogin(
+                label: connection.label,
+                executablePath: nil,
+                existingConnection: connection,
+                openAuthURL: { url in NSWorkspace.shared.open(url) })
+        }
+        .disabled(model.isDemo || model.codexLoginBusy || model.retryingAccounts.contains(connection.accountID))
+    }
+
+    private var source: String {
+        switch item.kind {
         case .subscription(let connection):
-            switch connection.kind {
-            case .claudeStatusLine: L("Claude Code status line", "Claude Code-statuslinje")
+            return switch connection.kind {
+            case .claudeStatusLine:
+                connection.cliUsageCheck == true
+                    ? L("Claude Code status line and CLI", "Claude Code-statuslinje og CLI")
+                    : L("Claude Code status line", "Claude Code-statuslinje")
             case .codexAppServer: L("Codex sign-in", "Codex-pålogging")
             case .antigravityStatusLine: L("Antigravity CLI status line", "Antigravity CLI-statuslinje")
             }
         case .saved(let account):
-            account.account.providerID == "cursor"
+            if let credentialSource = snapshot?.credentialSource {
+                return model.credentialSourceName(credentialSource)
+            }
+            return account.account.providerID == "cursor"
                 ? L("Session token in Keychain", "Øktnøkkel i nøkkelringen")
                 : account.account.providerID == "opencode-console"
                 ? L("Sign-in session in Keychain", "Påloggingsøkt i nøkkelringen")
                 : account.account.providerID == "mistral"
                     ? L("Session cookie in Keychain", "Øktcookie i nøkkelringen")
                     : L("API key in Keychain", "API-nøkkel i nøkkelringen")
-        case .profile: L("Local provider file", "Lokal leverandørfil")
-        case .detected: L("Detected local credential", "Funnet lokal pålogging")
-        case .hidden: L("Hidden by you", "Skjult av deg")
+        case .profile: return L("Local provider file", "Lokal leverandørfil")
+        case .detected: return L("Detected local credential", "Funnet lokal pålogging")
+        case .hidden: return L("Hidden by you", "Skjult av deg")
         }
     }
 

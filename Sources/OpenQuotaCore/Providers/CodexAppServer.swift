@@ -160,9 +160,15 @@ public enum CodexAppServerClient {
             requestTimeout: min(requestTimeout, 30),
             environment: environment) { session in
             try session.initialize()
-            let account = try session.request(
+            var account = try session.request(
                 method: "account/read",
                 params: ["refreshToken": false])
+            // Give Codex one chance to recover its own session in this home.
+            // Never retry malformed replies or switch account types.
+            if let reply = account as? [String: Any], reply["account"] is NSNull,
+               reply["requiresOpenaiAuth"] as? Bool == true {
+                account = try session.request(method: "account/read", params: ["refreshToken": true])
+            }
             let accountInfo = try chatGPTAccount(from: account)
             let limits = try session.request(
                 method: "account/rateLimits/read",
@@ -222,10 +228,22 @@ public enum CodexAppServerClient {
     }
 
     private static func chatGPTAccount(from result: Any) throws -> (planType: String?, email: String?, type: String) {
+        if let reply = result as? [String: Any], reply["account"] is NSNull {
+            if reply["requiresOpenaiAuth"] as? Bool == false {
+                throw ProviderError.badResponse(Localized.text(
+                    "This Codex provider does not use ChatGPT. Check the selected CLI and provider.",
+                    "Denne Codex-leverandøren bruker ikke ChatGPT. Sjekk valgt CLI og leverandør."))
+            }
+            throw ProviderError.badResponse(Localized.text(
+                "Codex found no signed-in account. Reconnect with ChatGPT.",
+                "Codex fant ingen pålogget konto. Koble til ChatGPT på nytt."))
+        }
         guard let object = result as? [String: Any],
               let account = object["account"] as? [String: Any],
               let type = account["type"] as? String else {
-            throw ProviderError.badResponse(Localized.text("Codex account information is unavailable", "Kontoinformasjon fra Codex er ikke tilgjengelig"))
+            throw ProviderError.badResponse(Localized.text(
+                "Codex returned incomplete account details. Retry or check the Codex CLI version.",
+                "Codex returnerte ufullstendig kontoinformasjon. Prøv igjen eller sjekk versjonen av Codex CLI."))
         }
         guard type == "chatgpt" else {
             throw ProviderError.badResponse(Localized.text("Sign in with ChatGPT to use subscription limits", "Logg inn med ChatGPT for å se abonnementsgrensene"))

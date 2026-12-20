@@ -1,5 +1,9 @@
 import Foundation
 
+/// A provider skipped a check during cooldown. Preserve both the last
+/// attempt timestamp and the existing failure backoff.
+struct RefreshDeferred: Error {}
+
 /// Drives the fixed-cadence refresh loop: one pass over all providers'
 /// accounts in parallel, then wait `interval`. One timer, one task group —
 /// the only scheduled work in the app.
@@ -208,6 +212,8 @@ public actor RefreshScheduler {
             }
             snapshot.credentialSource = account.source
             return Task.isCancelled ? nil : .success(snapshot)
+        } catch is RefreshDeferred {
+            return nil
         } catch let error as ProviderError {
             return Task.isCancelled ? nil : .failure(error)
         } catch is CancellationError {

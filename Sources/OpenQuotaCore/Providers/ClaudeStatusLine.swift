@@ -49,21 +49,38 @@ public struct ClaudeStatusLineProvider: UsageProvider {
         _ connection: SubscriptionConnection, account: AccountIdentity, now: Date = Date()
     ) async throws -> UsageSnapshot {
         let checkURL = try store.cliReadingURL(for: connection.id)
-        let latest = [
-            try? readReading(at: store.readingURL(for: connection.id)),
-            try? readReading(at: checkURL),
-        ].compactMap { $0 }.max { $0.recordedAt < $1.recordedAt }
-        let age = latest.map { now.timeIntervalSince($0.recordedAt) } ?? .infinity
-        let refreshPressed = refreshRequests.latest.map { pressed in
-            latest.map { pressed > $0.recordedAt } ?? true
-        } ?? false
-        if let latest, age < ClaudeCLIUsageCheck.minimumInterval,
-           !(refreshPressed && age >= ClaudeCLIUsageCheck.manualFloor) {
-            return try snapshot(latest, account: account, staleAfter: ClaudeCLIUsageCheck.staleAfter)
+        let passiveURL = try store.readingURL(for: connection.id)
+        func validReading(at url: URL) -> UsageSnapshot? {
+            try? readReading(at: url).snapshot(account: account, staleAfter: ClaudeCLIUsageCheck.staleAfter)
         }
-        let fresh = try await cliCheck(connection.directory, checkURL.deletingLastPathComponent())
-        try SubscriptionConnectionStore.writePrivate(JSONEncoder.openQuota.encode(fresh), to: checkURL)
-        return try snapshot(fresh, account: account, staleAfter: ClaudeCLIUsageCheck.staleAfter)
+        let latest = [validReading(at: passiveURL), validReading(at: checkURL)]
+            .compactMap { $0 }.max { $0.fetchedAt < $1.fetchedAt }
+        if try !refreshRequests.shouldCheck(accountID: account.id, latest: latest?.fetchedAt, now: now),
+           let latest {
+            return latest
+        }
+        do {
+            let fresh = try await cliCheck(connection.directory, checkURL.deletingLastPathComponent())
+            let result = try snapshot(fresh, account: account, staleAfter: ClaudeCLIUsageCheck.staleAfter)
+            do {
+                try SubscriptionConnectionStore.writePrivate(JSONEncoder.openQuota.encode(fresh), to: checkURL)
+            } catch {
+                throw ProviderError.badResponse(Localized.text(
+                    "Could not save the Claude CLI reading.", "Kunne ikke lagre målingen fra Claude CLI."))
+            }
+            refreshRequests.clearFailure(accountID: account.id)
+            return result
+        } catch {
+            try Task.checkCancellation()
+            // A bridge event may have arrived while this account was busy.
+            if let passive = validReading(at: passiveURL),
+               passive.fetchedAt > (latest?.fetchedAt ?? .distantPast), !passive.isStale {
+                refreshRequests.clearFailure(accountID: account.id)
+                return passive
+            }
+            refreshRequests.recordFailure(accountID: account.id, priorReading: latest?.fetchedAt)
+            throw error
+        }
     }
 
     private func readReading(at url: URL) throws -> ClaudeUsageReading {

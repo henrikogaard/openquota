@@ -106,6 +106,18 @@ public struct CLIProvider: UsageProvider {
         currentDirectory: URL? = nil,
         timeout: TimeInterval = 10
     ) async throws -> Data {
+        let result = try await runWithStatus(binary: binary, args: args, environment: environment,
+                                             currentDirectory: currentDirectory, timeout: timeout)
+        guard result.status == 0 else { throw ProviderError.serverError(Int(result.status)) }
+        return result.output
+    }
+
+    /// Some CLIs emit usable quota events before returning a nonzero exit code.
+    /// Timeouts, cancellation and output limits still throw.
+    static func runWithStatus(
+        binary: URL, args: [String], environment: [String: String]?,
+        currentDirectory: URL?, timeout: TimeInterval
+    ) async throws -> (output: Data, status: Int32) {
         let cancellation = CLIRunCancellation()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
@@ -162,7 +174,7 @@ private final class CLIProcessRun: @unchecked Sendable {
     private let environment: [String: String]?
     private let currentDirectory: URL?
     private let timeout: TimeInterval
-    private var continuation: CheckedContinuation<Data, Error>?
+    private var continuation: CheckedContinuation<(output: Data, status: Int32), Error>?
     private var process: Process?
     private var stdout: Pipe?
     private var readHandle: FileHandle?
@@ -177,7 +189,7 @@ private final class CLIProcessRun: @unchecked Sendable {
         environment: [String: String]?,
         currentDirectory: URL?,
         timeout: TimeInterval,
-        continuation: CheckedContinuation<Data, Error>
+        continuation: CheckedContinuation<(output: Data, status: Int32), Error>
     ) {
         self.binary = binary
         self.args = args
@@ -332,20 +344,16 @@ private final class CLIProcessRun: @unchecked Sendable {
         let alreadyFinished = finished
         lock.unlock()
         guard !alreadyFinished else { return }
-        if status == 0 {
-            finish()
-        } else {
-            finish(error: ProviderError.serverError(Int(status)))
-        }
+        finish(status: status)
     }
 
-    private func finish(data: Data? = nil, error: Error? = nil) {
+    private func finish(status: Int32 = 0, error: Error? = nil) {
         lock.lock()
         guard !finished, let continuation else {
             lock.unlock()
             return
         }
-        let resultData = data ?? output
+        let resultData = output
         finished = true
         self.continuation = nil
         let process = self.process
@@ -368,7 +376,7 @@ private final class CLIProcessRun: @unchecked Sendable {
         if let error {
             continuation.resume(throwing: error)
         } else {
-            continuation.resume(returning: resultData)
+            continuation.resume(returning: (resultData, status))
         }
     }
 

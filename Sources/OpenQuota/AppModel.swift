@@ -8,7 +8,16 @@ import OpenQuotaCore
 final class AppModel {
     private(set) var snapshots: [UsageSnapshot] = []
     private(set) var refreshing = false
+    private(set) var retryingAccounts: Set<String> = []
+    var requestedAccountID: String?
     private(set) var providers: [any UsageProvider] = []
+    var accountWarning: String? {
+        let count = snapshots.filter { $0.errorMessage != nil }.count
+        guard count > 0 else { return nil }
+        return count == 1 ? L("1 account needs attention", "1 konto trenger tilsyn")
+            : L("\(count) accounts need attention", "\(count) kontoer trenger tilsyn")
+    }
+
     private(set) var profiles: [LocalAccountProfile] = []
     private(set) var subscriptionConnections: [SubscriptionConnection] = []
     private(set) var statusMessage: String?
@@ -361,6 +370,32 @@ final class AppModel {
         "devin": ".local/share/devin/credentials.toml",
     ]
 
+    /// A retry in Accounts must not trigger paid CLI probes on other logins.
+    func retry(_ connection: SubscriptionConnection) {
+        let id = connection.accountID
+        guard !isDemo, let scheduler, subscriptionConnections.contains(connection),
+              !codexLoginBusy, retryingAccounts.insert(id).inserted else { return }
+        Task {
+            defer { retryingAccounts.remove(id) }
+            let provider: (any UsageProvider)? = switch connection.kind {
+            case .codexAppServer: providers.first { $0 is CodexUsageProvider }
+            case .claudeStatusLine: providers.first { $0 is ClaudeStatusLineProvider }
+            case .antigravityStatusLine: providers.first { $0 is AntigravityStatusLineProvider }
+            }
+            guard let provider, let accounts = try? await provider.accounts(),
+                  let account = accounts.first(where: { $0.id == id }),
+                  subscriptionConnections.contains(connection) else { return }
+            if connection.kind == .claudeStatusLine, connection.cliUsageCheck == true {
+                claudeCLIRefreshRequests.request(accountID: id)
+            }
+            if connection.kind == .antigravityStatusLine, connection.cliUsageCheck == true {
+                antigravityCLIRefreshRequests.request(accountID: id)
+            }
+            await scheduler.refresh(provider: provider, account: account)
+            await pullFromStore()
+        }
+    }
+
     func refreshNow() {
         guard !isDemo else { return }
         claudeCLIRefreshRequests.request()
@@ -457,7 +492,11 @@ final class AppModel {
         return "\(name) · \(id.uuidString.prefix(5))"
     }
 
-    private func refreshSpend(force: Bool = false) {
+    func recheckLogs() {
+        refreshSpend(force: true, recheckUnreadable: true)
+    }
+
+    private func refreshSpend(force: Bool = false, recheckUnreadable: Bool = false) {
         guard spendEnabled, !isDemo, !spendScanning else { return }
         if !force, let updated = spend.scannedAt, Date().timeIntervalSince(updated) < 300 { return }
         spendScanning = true
@@ -476,7 +515,8 @@ final class AppModel {
             await scanner.preparePricing(.current())
             guard !Task.isCancelled else { return }
             let summary = await scanner.scan(sources: sources, importFolder: imports, claude: recovery,
-                                             retainHistory: sync?.includeHistory == true)
+                                             retainHistory: sync?.includeHistory == true,
+                                             recheckUnreadable: recheckUnreadable)
             guard !Task.isCancelled else { return }
             let ready = summary.pendingFiles == 0 && !summary.pricingUnavailable
             let report = try? await scanner.timeline(sync: ready ? sync : nil)
@@ -644,7 +684,7 @@ final class AppModel {
     func setClaudeCLIUsageCheck(_ enabled: Bool, for connection: SubscriptionConnection) throws {
         guard !isDemo else { return }
         try subscriptionStore.setCLIUsageCheck(enabled, for: connection.id)
-        if enabled { claudeCLIRefreshRequests.request() }
+        if enabled { claudeCLIRefreshRequests.request(accountID: connection.accountID) }
         configurationChanged()
     }
 
@@ -660,7 +700,7 @@ final class AppModel {
             helperExecutable: helper)
         if cliUsageCheck {
             try subscriptionStore.setCLIUsageCheck(true, for: connection.id)
-            claudeCLIRefreshRequests.request()
+            claudeCLIRefreshRequests.request(accountID: connection.accountID)
         }
         configurationChanged()
     }
@@ -668,7 +708,7 @@ final class AppModel {
     func setAntigravityCLIUsageCheck(_ enabled: Bool, for connection: SubscriptionConnection) throws {
         guard !isDemo else { return }
         try subscriptionStore.setCLIUsageCheck(enabled, for: connection.id)
-        if enabled { antigravityCLIRefreshRequests.request() }
+        if enabled { antigravityCLIRefreshRequests.request(accountID: connection.accountID) }
         configurationChanged()
     }
 
@@ -689,7 +729,7 @@ final class AppModel {
             createDirectoryIfMissing: createDirectoryIfMissing)
         if cliUsageCheck {
             try subscriptionStore.setCLIUsageCheck(true, for: connection.id)
-            antigravityCLIRefreshRequests.request()
+            antigravityCLIRefreshRequests.request(accountID: connection.accountID)
         }
         configurationChanged()
     }

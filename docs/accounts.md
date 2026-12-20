@@ -201,6 +201,26 @@ OpenQuota stops checking it and drops it from the menu. Its sign-in is not
 changed. Hidden providers are listed under **Hidden**; select one and press
 **Show Again** to bring it back.
 
+## Recover a missing reading
+
+A warning leaves the last successful reading visible. **Retry** on a
+subscription card checks only that connection. **Account details** opens
+the matching row, even when several accounts share a label.
+
+- **Codex** asks its app-server to refresh the session once when the provider
+  requires OpenAI sign-in and reports an empty account. If the account stays
+  empty, use **Reconnect with ChatGPT…** for that row. A malformed response
+  calls for checking the CLI version.
+- **Claude Code** keeps usable limits even when the CLI exits with an error.
+  Use **Copy command** to open the exact profile in Terminal. Run `/login`
+  if prompted. An enabled CLI check can use quota, so retries are limited to
+  one per minute. With CLI checks off, use Claude Code to get a new reading.
+- **Incomplete logs** concerns local usage history across all dates. Choose
+  **Review** to see the file counts in Usage. **Recheck logs** retries damaged
+  files after a repair, including files whose size and modification time
+  have stayed the same. It leaves the source files alone. Oversized files
+  remain excluded. Account sign-in cannot restore missing log records.
+
 ## Replace or remove
 
 - **Saved key/session:** select it and use **Replace Credential…**. The ID and

@@ -134,6 +134,7 @@ struct PopoverView: View {
     private var freshnessText: String? {
         if model.isDemo { return L("Demo Data", "Demodata") }
         if model.refreshing { return L("Refreshing…", "Oppdaterer…") }
+        if let warning = model.accountWarning { return warning }
         if let lastUpdated {
             return L("Updated", "Oppdatert") + " " + lastUpdated.formatted(.relative(presentation: .named).locale(Localized.appLocale))
         }
@@ -147,13 +148,13 @@ struct PopoverView: View {
                     Circle()
                         .fill(model.isDemo
                               ? Color.secondary.opacity(0.6)
-                              : model.refreshing
+                              : model.refreshing || model.accountWarning != nil
                               ? Tokens.healthColor(fractionUsed: 0.6, colorScheme: colorScheme)
                               : Tokens.healthColor(fractionUsed: 0.1, colorScheme: colorScheme))
                         .frame(width: 5, height: 5)
                     Text(freshnessText)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Spacer()
                 }
                 .padding(.horizontal, 4)
@@ -315,6 +316,7 @@ struct ProviderSection: View {
             ? model.subscriptionConnections.first { $0.accountID == snapshot.account.id }
             : nil
         return AccountUsage(
+            model: model,
             snapshot: snapshot,
             showsMeterWindows: showsMeterWindows,
             sameAccountLabels: snapshot.sameAccount(in: snapshots).map {
@@ -375,7 +377,7 @@ struct MultiAccountRows: View {
     @ViewBuilder private func accountRows(_ snapshot: UsageSnapshot) -> some View {
         let meters = snapshot.windows.filter { AccountUsage.isMeterRow($0, providerID: snapshot.providerID) }
         let usage = details(snapshot)
-        let dimmed = snapshot.isStale && snapshot.errorMessage == nil
+        let dimmed = snapshot.isStale
         VStack(alignment: .leading, spacing: 6) {
             if meters.isEmpty {
                 HStack(spacing: 9) {
@@ -397,7 +399,8 @@ struct MultiAccountRows: View {
                 .opacity(dimmed ? 0.72 : 1)
             } else {
                 ForEach(Array(meters.enumerated()), id: \.element.id) { index, window in
-                    CompactQuotaRow(window: window, account: column(snapshot, first: index == 0))
+                    CompactQuotaRow(window: window, account: column(snapshot, first: index == 0),
+                                    isStale: snapshot.isStale)
                         .opacity(dimmed ? 0.72 : 1)
                 }
             }
@@ -435,6 +438,8 @@ struct SameAccountWarning: View {
 /// Every window of one account, plus balance, freshness and errors.
 /// With `showsMeterWindows` off, only what a multi-account row can't show.
 struct AccountUsage: View {
+    @Environment(\.openSettings) private var openSettings
+    var model: AppModel
     var snapshot: UsageSnapshot
     var showsMeterWindows = true
     var sameAccountLabels: [String] = []
@@ -478,7 +483,8 @@ struct AccountUsage: View {
                 if snapshot.providerID == "openrouter", window.kind == .credits {
                     OpenRouterKeyUsage(window: window, totalSpend: snapshot.openRouter?.totalSpend)
                 } else if CompactQuotaRow.fits(window) {
-                    CompactQuotaRow(window: window)
+                    CompactQuotaRow(window: window, isStale: snapshot.isStale)
+                        .opacity(snapshot.isStale && snapshot.errorMessage != nil ? 0.72 : 1)
                 } else {
                     QuotaRow(window: window)
                 }
@@ -530,7 +536,7 @@ struct AccountUsage: View {
                 HStack(spacing: 5) {
                     Image(systemName: "clock")
                         .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Text(
                         (snapshot.isStale
                             ? L("Saved reading · last successful", "Lagret måling · sist vellykket")
@@ -538,7 +544,7 @@ struct AccountUsage: View {
                             + " " + lastSuccessfulAt.formatted(
                                 .relative(presentation: .named).locale(Localized.appLocale)))
                         .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     if snapshot.isStale, !snapshot.windows.isEmpty, let onOpenAntigravityTerminal {
                         Spacer(minLength: 4)
                         Button(L("Check in Terminal", "Sjekk i Terminal")) {
@@ -553,9 +559,24 @@ struct AccountUsage: View {
                 Text(L("Last attempt", "Siste forsøk") + " " + attemptedAt.formatted(
                     .relative(presentation: .named).locale(Localized.appLocale)))
                     .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
-            if snapshot.errorMessage != nil, let credentialSourceName {
+            if snapshot.errorMessage != nil, !model.isDemo,
+               let connection = model.subscriptionConnections.first(where: { $0.accountID == snapshot.account.id }) {
+                HStack(spacing: 12) {
+                    SubscriptionRetryButton(model: model, connection: connection)
+                    Button {
+                        model.requestedAccountID = connection.accountID
+                        model.requestedSettingsTab = .accounts
+                        openSettings()
+                        NSApp.activate()
+                    } label: {
+                        Label(L("Account details", "Kontodetaljer"), systemImage: "arrow.up.right")
+                    }
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11, weight: .medium))
+            } else if snapshot.errorMessage != nil, let credentialSourceName {
                 Text(credentialSourceName)
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
@@ -650,7 +671,7 @@ private struct CompactPlanRow: View {
     }
 
     private var primaryPace: QuotaPace? {
-        guard showPacing, let window = primaryReading?.window else { return nil }
+        guard showPacing, !snapshot.isStale, let window = primaryReading?.window else { return nil }
         return QuotaPace.evaluate(window: window)
     }
 
@@ -682,7 +703,7 @@ private struct CompactPlanRow: View {
 
     private var statusText: (text: String, tint: Color?)? {
         if snapshot.errorMessage != nil {
-            return (L("Sign-in / error", "Feil"), .orange)
+            return (L("Check failed", "Sjekk mislyktes"), .orange)
         }
         guard let reading = primaryReading else {
             if balanceText != nil {
@@ -752,6 +773,7 @@ private struct CompactPlanRow: View {
                         ? model.subscriptionConnections.first { $0.accountID == snapshot.account.id }
                         : nil
                     AccountUsage(
+                        model: model,
                         snapshot: snapshot,
                         sameAccountLabels: snapshot.sameAccount(in: siblingSnapshots).map {
                             $0.account.label ?? L("Default", "Standard")

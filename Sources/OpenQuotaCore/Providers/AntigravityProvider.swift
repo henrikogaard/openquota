@@ -71,7 +71,7 @@ public struct AntigravityStatusLineProvider: UsageProvider {
             try? readReading(at: checkURL),
         ].compactMap { $0 }.max { $0.recordedAt < $1.recordedAt }
         let age = latest.map { now.timeIntervalSince($0.recordedAt) } ?? .infinity
-        let refreshPressed = refreshRequests.latest.map { pressed in
+        let refreshPressed = refreshRequests.latest(for: account.id).map { pressed in
             latest.map { pressed > $0.recordedAt } ?? true
         } ?? false
         if let latest, age < AntigravityCLIUsageCheck.minimumInterval,

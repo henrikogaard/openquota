@@ -28,6 +28,99 @@ final class ClaudeCLIUsageTests: XCTestCase {
         XCTAssertThrowsError(try ClaudeCLIUsageCheck.parse(apiKey))
     }
 
+    func test_nonzeroExitStillReportsQuotaWithoutExposingDiagnostics() async throws {
+        let folder = try makeDirectory()
+        let executable = folder.appendingPathComponent("claude")
+        try Data("""
+        #!/bin/sh
+        echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"seven_day":{"utilization":1}}}}'
+        echo '{"type":"result","is_error":true,"result":"private diagnostic"}'
+        exit 1
+        """.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let reading = try await ClaudeCLIUsageCheck.run(
+            configDirectory: folder.path, workingDirectory: folder, executablePath: executable.path,
+            environment: [:], homeDirectory: folder)
+        XCTAssertEqual(reading.sevenDay?.usedPercentage, 100)
+        do {
+            _ = try await CLIProvider.run(binary: executable, args: [])
+            XCTFail("Other CLI providers still require a successful exit")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .serverError(1))
+        }
+    }
+
+    func test_cliErrorsOnlySuggestSignInForKnownAuthenticationFailures() {
+        let unknown = Data(#"{"type":"result","is_error":true,"result":"private diagnostic"}"#.utf8)
+        XCTAssertThrowsError(try ClaudeCLIUsageCheck.parse(unknown, exitStatus: 1)) {
+            guard case .badResponse(let message) = $0 as? ProviderError else { return XCTFail() }
+            XCTAssertFalse(message.contains("private diagnostic"))
+        }
+        let limited = Data(#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}"#.utf8)
+        XCTAssertThrowsError(try ClaudeCLIUsageCheck.parse(limited, exitStatus: 1)) {
+            XCTAssertEqual($0 as? ProviderError, .rateLimited(retryAfter: nil))
+        }
+    }
+
+    func test_scopedRetryHonorsFailedAttemptsAndNewPassiveReadings() throws {
+        let now = Date()
+        let latest = now.addingTimeInterval(-120)
+        let requests = ClaudeCLIRefreshRequests()
+        requests.request(accountID: "work", now: now)
+        XCTAssertTrue(try requests.shouldCheck(accountID: "work", latest: latest, now: now))
+        XCTAssertFalse(try requests.shouldCheck(accountID: "other", latest: latest, now: now))
+        let encoded = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970))
+        XCTAssertFalse(try requests.shouldCheck(accountID: "work", latest: encoded, now: now.addingTimeInterval(300)))
+        requests.recordFailure(accountID: "work", priorReading: latest, now: now)
+        requests.request(accountID: "work", now: now.addingTimeInterval(5))
+        XCTAssertThrowsError(try requests.shouldCheck(accountID: "work", latest: latest, now: now.addingTimeInterval(59))) {
+            XCTAssertTrue($0 is RefreshDeferred)
+        }
+        XCTAssertTrue(try requests.shouldCheck(accountID: "work", latest: latest, now: now.addingTimeInterval(60)))
+        XCTAssertFalse(try requests.shouldCheck(accountID: "work", latest: now.addingTimeInterval(10), now: now.addingTimeInterval(70)))
+    }
+
+    func test_failedProbeAcceptsPassiveReadingWrittenDuringCheck() async throws {
+        let root = try makeDirectory()
+        let store = SubscriptionConnectionStore(url: root.appendingPathComponent("connections.json"))
+        var connection = try store.addClaude(label: "Work", configurationDirectory: root.path)
+        connection.cliUsageCheck = true
+        let url = try store.readingURL(for: connection.id)
+        let provider = ClaudeStatusLineProvider(connections: [connection], store: store) { _, _ in
+            let passive = ClaudeUsageReading(recordedAt: Date(), fiveHour: nil,
+                                             sevenDay: .init(usedPercentage: 88, resetsAt: nil))
+            try JSONEncoder.openQuota.encode(passive).write(to: url)
+            throw ProviderError.timedOut
+        }
+        let accounts = try await provider.accounts()
+        let recovered = try await provider.refresh(account: XCTUnwrap(accounts.first))
+        XCTAssertEqual(recovered.windows.first?.used, 88)
+        XCTAssertNil(recovered.errorMessage)
+    }
+
+    func test_retryDuringCooldownLeavesFailureTimestampIntact() async throws {
+        let root = try makeDirectory()
+        let store = SubscriptionConnectionStore(url: root.appendingPathComponent("connections.json"))
+        var connection = try store.addClaude(label: "Work", configurationDirectory: root.path)
+        connection.cliUsageCheck = true
+        let counter = CheckCounter()
+        let requests = ClaudeCLIRefreshRequests()
+        let provider = ClaudeStatusLineProvider(connections: [connection], store: store, refreshRequests: requests) { _, _ in
+            _ = counter.increment()
+            throw ProviderError.timedOut
+        }
+        let snapshots = SnapshotStore()
+        let scheduler = RefreshScheduler(providers: [provider], store: snapshots)
+        await scheduler.refreshAll()
+        let before = await snapshots.snapshot(for: connection.accountID)
+        XCTAssertEqual(before?.errorMessage, ProviderError.timedOut.userMessage)
+        requests.request(accountID: connection.accountID)
+        await scheduler.refreshAll(force: true)
+        let after = await snapshots.snapshot(for: connection.accountID)
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertEqual(before, after)
+    }
+
     func test_launchEnvironmentDropsOverridesAndSetsConfigOnlyForNonDefaultFolder() throws {
         let home = URL(fileURLWithPath: "/Users/fixture")
         let executable = URL(fileURLWithPath: "/opt/claude/bin/claude")

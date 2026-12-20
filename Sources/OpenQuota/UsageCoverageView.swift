@@ -148,7 +148,7 @@ private struct AccountLimits: View {
                 if snapshot.openRouter != nil, window.kind == .credits {
                     OpenRouterKeyUsage(window: window, totalSpend: snapshot.openRouter?.totalSpend)
                 } else if window.unit == "%", CompactQuotaRow.fits(window) {
-                    CompactQuotaRow(window: window)
+                    CompactQuotaRow(window: window, isStale: snapshot.isStale)
                 } else if !duplicatesBalance(window) {
                     amountRow(window)
                 }

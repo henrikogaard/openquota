@@ -3,7 +3,7 @@ import Foundation
 /// Reads local usage logs (Claude, Codex, Copilot CLI, Mistral Vibe session
 /// files, OpenCode's database and Antigravity's conversation databases) into
 /// a small SQLite database:
-/// which files were read (so unchanged files are never read again), recent
+/// which files were read (so unchanged files are normally reused), recent
 /// per-request token counts (to drop duplicates across files), and daily
 /// totals per source and model (the history). One worker, bounded passes, no
 /// credential reads or network requests.
@@ -94,6 +94,9 @@ public actor LocalSpendScanner {
     var syncCalendar: Calendar?
     var partitions: [Int: CachedPartition] = [:]
     private var database: SQLiteDatabase?
+    /// A manual recheck can take several bounded passes. Each damaged file
+    /// gets one attempt per press, even if it remains damaged.
+    private var recheckKeys: Set<String> = []
 
     /// `databaseURL` nil keeps the database in memory (tests).
     public init(databaseURL: URL? = nil) {
@@ -110,6 +113,7 @@ public actor LocalSpendScanner {
     /// Deletes everything read so far: files, requests and daily totals.
     public func deleteAll() {
         database = nil
+        recheckKeys.removeAll()
         partitions.removeAll()
         if let databaseURL {
             for suffix in ["", "-wal", "-shm"] {
@@ -137,7 +141,7 @@ public actor LocalSpendScanner {
     /// `pendingFiles` is above zero to continue.
     public func scan(sources: [SpendLogSource], now: Date = Date(), calendar: Calendar = .current,
                      importFolder: URL? = nil, claude: ClaudeHistoryOptions = .init(),
-                     retainHistory: Bool = false) -> SpendSummary {
+                     retainHistory: Bool = false, recheckUnreadable: Bool = false) -> SpendSummary {
         let start = ContinuousClock.now
         var result = SpendSummary()
         result.scannedAt = now
@@ -152,7 +156,15 @@ public actor LocalSpendScanner {
             result.isPartial = true
             return result
         }
-        let known = (try? Self.loadFiles(database)) ?? [:]
+        var known = (try? Self.loadFiles(database)) ?? [:]
+        if recheckUnreadable {
+            recheckKeys = Set(known.compactMap { key, file in
+                file.state == "read" && file.hadUnreadable ? key : nil
+            })
+        }
+        // Leave the database and partial-file offsets intact. Hiding just
+        // these cache hits from discovery also preserves the per-pass cap.
+        for key in recheckKeys { known[key] = nil }
         var deferred = 0
         // Set when part of the logs went unseen this pass (discovery cut
         // short, or a read cancelled). Old requests are then kept, because a
@@ -211,10 +223,12 @@ public actor LocalSpendScanner {
 
         var remainingBytes = limits.scanBytes
         var affectedDays = Set<String>()
+        var failedKeys = Set<String>()
         var processed = 0
         for work in ordered {
             var file = work.file
             guard !Task.isCancelled, start.duration(to: .now) < .seconds(limits.seconds), remainingBytes > 0 else { break }
+            let rechecking = recheckKeys.remove(file.key) != nil
             if file.size > limits.fileBytes {
                 try? Self.saveFile(database, file, state: "skipped", offset: 0, lines: 0, parserState: nil)
                 result.skippedFiles += 1
@@ -227,15 +241,29 @@ public actor LocalSpendScanner {
                                    parserState: work.parserState, byteBudget: remainingBytes, start: start)
             } catch {
                 result.isPartial = true
-                result.fileProblems[file.provider, default: 0] += 1
+                failedKeys.insert(file.key)
                 incomplete = true
                 processed += 1
                 continue
+            }
+            // Give a recheck its own full pass before giving up on a file
+            // too large to replace atomically within the scan budget.
+            if rechecking && parsed.interrupted && processed > 0 {
+                recheckKeys.insert(file.key)
+                break
             }
             // A conversation database is retried from the start. Never replace
             // a saved complete read with the prefix left by another file's budget.
             if !file.isImport, file.provider == .antigravity, parsed.interrupted { break }
             remainingBytes -= parsed.bytes
+            // A retry should never replace an existing reading with only
+            // a prefix or another damaged copy.
+            let shortRead = (file.isImport || [.claude, .codex, .copilot].contains(file.provider))
+                && parsed.endOffset < file.size
+            if rechecking && (parsed.interrupted || parsed.malformed || shortRead) {
+                processed += 1
+                continue
+            }
             if let signature = parsed.signature {
                 file.size = signature.size
                 file.modified = signature.modified
@@ -249,6 +277,15 @@ public actor LocalSpendScanner {
                 events[index].source = SpendSource(provider: file.provider, folder: file.folder, app: app).key
             }
             do {
+                if rechecking {
+                    let previous = try database.prepare(
+                        "SELECT COUNT(*) FROM events WHERE file = (SELECT id FROM files WHERE key = ?1)"
+                    ).first([file.key]) { $0.int(0) } ?? 0
+                    if parsed.events.count < previous {
+                        processed += 1
+                        continue
+                    }
+                }
                 let days = try database.transaction {
                     try Self.saveEvents(
                         database, file: file, events: events, replacing: !work.appends,
@@ -264,13 +301,14 @@ public actor LocalSpendScanner {
             } catch {
                 result.isPartial = true
                 incomplete = true
-                result.fileProblems[file.provider, default: 0] += 1
+                failedKeys.insert(file.key)
             }
             // A file stopped mid-way continues next pass.
             if parsed.interrupted { break }
             processed += 1
         }
         result.pendingFiles = ordered.count - processed + deferred
+        if result.pendingFiles == 0 { recheckKeys.removeAll() }
         do {
             try database.transaction {
                 try database.prepare("SELECT day FROM dirty").forEach { affectedDays.insert($0.string(0)) }
@@ -302,12 +340,15 @@ public actor LocalSpendScanner {
             try database.prepare("SELECT key, state, unreadable FROM files WHERE state = 'skipped' OR unreadable = 1")
                 .forEach { row in
                     let key = row.string(0)
-                    guard active.contains(key), let provider = SpendProvider(rawValue: String(key.prefix { $0 != ":" })) else { return }
+                    guard active.contains(key) else { return }
                     if row.string(1) == "skipped" { result.skippedFiles += 1 }
                     if row.int(2) == 1 { result.unreadableFiles += 1 }
-                    result.fileProblems[provider, default: 0] += 1
+                    failedKeys.insert(key)
                 }
         } catch { result.isPartial = true }
+        for file in files where failedKeys.remove(file.key) != nil {
+            result.fileProblems[file.provider, default: 0] += 1
+        }
         // Skipped files and unusable lines leave the totals short, until those files change.
         result.isPartial = result.isPartial || result.skippedFiles > 0 || result.unreadableFiles > 0
         result.days = (try? Self.loadDays(database, calendar: calendar)) ?? []

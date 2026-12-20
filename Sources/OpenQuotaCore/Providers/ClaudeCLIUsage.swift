@@ -38,9 +38,8 @@ public enum ClaudeCLIUsageCheck {
             preferredPath: executablePath, environment: environment, homeDirectory: homeDirectory) else {
             throw ProviderError.badResponse(Localized.text("Claude Code CLI was not found", "Fant ikke Claude Code CLI"))
         }
-        let output: Data
         do {
-            output = try await CLIProvider.run(
+            let result = try await CLIProvider.runWithStatus(
                 binary: executable,
                 args: arguments,
                 environment: launchEnvironment(
@@ -48,13 +47,12 @@ public enum ClaudeCLIUsageCheck {
                     environment: environment, homeDirectory: homeDirectory),
                 currentDirectory: workingDirectory,
                 timeout: timeout)
-        } catch ProviderError.serverError {
-            // A failed run is almost always a missing or expired login.
+            return try parse(result.output, exitStatus: result.status)
+        } catch ProviderError.notLoggedIn {
             throw ProviderError.badResponse(Localized.text(
-                "Claude CLI check failed. Sign in by running claude with this folder.",
-                "Claude CLI-sjekken feilet. Logg inn ved å kjøre claude med denne mappen."))
+                "Could not start Claude Code. Check the CLI installation.",
+                "Kunne ikke starte Claude Code. Sjekk CLI-installasjonen."))
         }
-        return try parse(output)
     }
 
     static func resolveExecutable(
@@ -104,7 +102,7 @@ public enum ClaudeCLIUsageCheck {
     }
 
     /// Reads the last `rate_limit_event` from the CLI's stream-json output.
-    static func parse(_ output: Data, now: Date = Date()) throws -> ClaudeUsageReading {
+    static func parse(_ output: Data, exitStatus: Int32 = 0, now: Date = Date()) throws -> ClaudeUsageReading {
         struct Line: Decodable {
             struct Info: Decodable {
                 struct Window: Decodable {
@@ -112,19 +110,34 @@ public enum ClaudeCLIUsageCheck {
                     let resetsAt: Double?
                 }
                 let unifiedWindows: [String: Window]?
+                let status: String?
             }
             let type: String?
             let rate_limit_info: Info?
             let is_error: Bool?
+            let result: String?
+            let error: String?
         }
         var windows: [String: Line.Info.Window]?
-        var failed = false
+        var failed = exitStatus != 0
+        var rejected = false
+        var signedOut = false
         for raw in output.split(separator: UInt8(ascii: "\n")) {
             guard let line = try? JSONDecoder().decode(Line.self, from: Data(raw)) else { continue }
-            if line.type == "rate_limit_event", let unified = line.rate_limit_info?.unifiedWindows {
-                windows = unified
+            if line.type == "rate_limit_event", let info = line.rate_limit_info {
+                rejected = info.status == "rejected"
+                if let unified = info.unifiedWindows,
+                   unified["five_hour"]?.utilization != nil || unified["seven_day"]?.utilization != nil {
+                    windows = unified
+                }
             } else if line.type == "result", line.is_error == true {
                 failed = true
+                // Raw diagnostics may contain private data. Only recognize
+                // specific signals, and never display the CLI's text.
+                signedOut = signedOut || line.result?.lowercased().hasPrefix("not logged in") == true
+            } else if line.type == "assistant" {
+                if line.error == "authentication_failed" { signedOut = true }
+                if line.error == "rate_limit" { rejected = true }
             }
         }
         func window(_ key: String) -> ClaudeUsageReading.Window? {
@@ -135,7 +148,13 @@ public enum ClaudeCLIUsageCheck {
         let reading = ClaudeUsageReading(
             recordedAt: now, fiveHour: window("five_hour"), sevenDay: window("seven_day"))
         guard reading.fiveHour != nil || reading.sevenDay != nil else {
-            if failed { throw ProviderError.unauthorized }
+            if rejected { throw ProviderError.rateLimited(retryAfter: nil) }
+            if signedOut { throw ProviderError.unauthorized }
+            if failed {
+                throw ProviderError.badResponse(Localized.text(
+                    "Claude CLI stopped without reporting usage limits.",
+                    "Claude CLI stoppet uten å rapportere bruksgrenser."))
+            }
             throw ProviderError.badResponse(Localized.text(
                 "Claude CLI reported no subscription limits", "Claude CLI rapporterte ingen abonnementsgrenser"))
         }
@@ -148,19 +167,61 @@ public enum ClaudeCLIUsageCheck {
 public final class ClaudeCLIRefreshRequests: @unchecked Sendable {
     private let lock = NSLock()
     private var requestedAt: Date?
+    private var requestedByAccount: [String: Date] = [:]
+    private var failures: [String: (date: Date, priorReading: Date)] = [:]
 
     public init() {}
 
-    public func request(now: Date = Date()) {
+    public func request(accountID: String? = nil, now: Date = Date()) {
         lock.lock()
-        requestedAt = now
-        lock.unlock()
+        defer { lock.unlock() }
+        if let accountID {
+            requestedByAccount[accountID] = now
+        } else {
+            requestedAt = now
+            requestedByAccount.removeAll()
+        }
     }
 
     public var latest: Date? {
         lock.lock()
         defer { lock.unlock() }
         return requestedAt
+    }
+
+    /// A failed probe can still cost quota. Keep its error until the next
+    /// eligible check or a newer passive reading, whichever comes first.
+    func shouldCheck(accountID: String, latest: Date?, now: Date) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let pressed = requestedByAccount[accountID] ?? requestedAt ?? .distantPast
+        let reading = latest ?? .distantPast
+        if let failure = failures[accountID], reading > failure.priorReading {
+            failures[accountID] = nil
+        }
+        let failure = failures[accountID]
+        let last = max(reading, failure?.date ?? .distantPast)
+        let interval = pressed > last ? ClaudeCLIUsageCheck.manualFloor : ClaudeCLIUsageCheck.minimumInterval
+        if now.timeIntervalSince(last) >= interval {
+            // A successful reading is persisted at whole-second resolution.
+            // Consume the press here so it cannot trigger a second paid check.
+            requestedByAccount[accountID] = .distantPast
+            return true
+        }
+        if failure != nil { throw RefreshDeferred() }
+        return false
+    }
+
+    func recordFailure(accountID: String, priorReading: Date?, now: Date = Date()) {
+        lock.lock()
+        defer { lock.unlock() }
+        failures[accountID] = (now, priorReading ?? .distantPast)
+    }
+
+    func clearFailure(accountID: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        failures[accountID] = nil
     }
 }
 
